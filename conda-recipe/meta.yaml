@@ -10,60 +10,59 @@ source:
 
 build:
   noarch: python
-  # script: "{{ PYTHON }} -m pip install . --no-deps -vv"
+  number: 0
+  entry_points:
+    - simphyni = simphyni.simphyni_cli:main
 
 requirements:
   host:
-    - python=3.11
+    - python >=3.11,<3.13
     - pip
-    - setuptools
+    - setuptools >=75.8.0
     - wheel
+  # conda-build accepts conda packages only (no `pip:` block); everything below exists on
+  # conda-forge or bioconda (pastml, itolapi)
   run:
-    # conda dependencies
-    - python>=3.11,<3.12
-    - ete3>=3.1.3
-    - joblib>=1.4.2
-    - matplotlib>=3.10.1
-    - numpy>=2.2.3
-    - numba>=0.62.0
-    - pandas>=2.2.3
-    - scikit-learn>=1.6.1
-    - seaborn>=0.13.0,<0.14
-    - setuptools>=75.8.0
-    - statsmodels>=0.14.4
-    - wheel>=0.45.1
-    - snakemake>=9.10.0
-    - pip
-    # pip-only dependencies (from your environment.yml)
-    - pip:
-        - annotated-types>=0.7.0
-        - biopython>=1.85
-        - certifi>=2025.1.31
-        - charset-normalizer>=3.4.1
-        - idna>=3.10
-        - itolapi>=4.1.5
-        - jinja2>=3.1.6
-        - markupsafe>=3.0.2
-        - pastml>=1.9.50
-        - pydantic>=2.10.6
-        - pydantic-core>=2.27.2
-        - requests>=2.32.3
-        - scipy>=1.14.0
-        - urllib3>=2.4.0
-        - pyarrow>=14.0.0
-
+    - python >=3.11,<3.13
+    - ete3 >=3.1.3
+    - joblib >=1.4.2
+    - matplotlib-base >=3.10.1
+    - numpy >=2.2.3
+    - numba >=0.62.0
+    - pandas >=2.2.3
+    - scikit-learn >=1.6.1
+    - seaborn >=0.13.0,<0.14
+    - setuptools >=75.8.0
+    - statsmodels >=0.14.4
+    - scipy >=1.14.0
+    - pyarrow >=14.0.0
+    - snakemake-minimal >=9.10.0
+    - pastml >=1.9.50
+    - itolapi >=4.1.5
+    - biopython >=1.85
+    - pydantic >=2.10.6
+    - annotated-types >=0.7.0
+    - jinja2 >=3.1.6
+    - markupsafe >=3.0.2
+    - requests >=2.32.3
+    - certifi >=2025.1.31
+    - charset-normalizer >=3.4.1
+    - idna >=3.10
+    - urllib3 >=2.4.0
 
 test:
+  imports:
+    - simphyni
   commands:
     - simphyni --help
     - simphyni run --help
     - python -c "import simphyni; print(simphyni.__version__)"
-    - snakemake version
+    - snakemake --version
 
 about:
-  home: "https://github.com/jpeyemi/simphyni"
-  license: "MIT"
-  summary: "SimPhyni: a tool for phylogenetic trait simulation and inference."
+  home: https://github.com/jpeyemi/SimPhyNI
+  license: MIT
+  summary: "SimPhyNI: simulation-based inference of binary trait associations on phylogenies."
 
 extra:
   recipe-maintainers:

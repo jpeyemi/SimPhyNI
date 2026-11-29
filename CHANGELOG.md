@@ -62,6 +62,16 @@ downstream scripts written for 2.x need updating. The full documentation is in
 - **Version.** `simphyni.__version__` is now defined (the conda recipe test relied on it); the version
   is set in `simphyni/_version.py`.
 
+### Installation
+
+- **pip on Apple Silicon.** `simphyni run` now passes `--scheduler greedy` to Snakemake (unless you
+  choose a scheduler yourself). The default ILP scheduler called the CBC solver bundled with PyPI's
+  `pulp`, which is an x86-only binary on macOS and failed with "Bad CPU type" on Apple Silicon Macs
+  without Rosetta. The greedy scheduler needs no solver and changes nothing for SimPhyNI's workflow.
+- **conda recipe.** `conda-recipe/meta.yaml` builds again: all dependencies are conda packages
+  (conda-forge, plus `pastml` and `itolapi` from bioconda; conda-build does not accept a `pip:`
+  block), Python 3.11–3.12 as in `pyproject.toml`, and the recipe test runs `snakemake --version`.
+
 ### Performance
 
 - **Ancestral-reconstruction statistics** are vectorised, and Numba kernels are cached (about 2× faster).
