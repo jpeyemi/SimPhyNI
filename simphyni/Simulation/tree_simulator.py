@@ -382,7 +382,8 @@ class TreeSimulator:
                        emergence='none', emergence_scale=1.0, mrca_subsize='mrca',
                        condition='prevalence', oversample=8,
                        eligibility=None, phylogroup_depth=0.2, adapt_alpha=0.05,
-                       branch_cap='iqr'):
+                       branch_cap='iqr', pvalue='kde', adaptive_stages=(256, 1024, 4096),
+                       adaptive_h=20):
         """
         Runs the tree simulation and stores results.
 
@@ -427,6 +428,13 @@ class TreeSimulator:
         :param adapt_alpha: Threshold for eligibility='adaptive'.
         :param branch_cap: 'iqr' (default), None or a float.  'iqr' simulates with the same
                            branch-length cap used for the ACR rate denominators.
+        :param pvalue: 'kde' (default; Gaussian-KDE tail of the null), 'mc' (Monte-Carlo
+                       count over the same null values, floor 2/(trials**2+1)) or
+                       'adaptive' (Monte-Carlo with sequential refinement: pairs whose tail
+                       count is below adaptive_h are re-simulated with fresh replicates at
+                       each size in adaptive_stages; see simulation/adaptive.py).
+        :param adaptive_stages: Replicates per trait at each refinement stage.
+        :param adaptive_h: Tail count at which a pair stops being refined.
         """
         self._gain_mask      = gain_mask
         self._loss_mask      = loss_mask
@@ -443,6 +451,11 @@ class TreeSimulator:
         self._phylogroup_depth = phylogroup_depth
         self._adapt_alpha    = adapt_alpha
         self._branch_cap     = branch_cap
+        if pvalue not in ('kde', 'mc', 'adaptive'):
+            raise ValueError(f"pvalue must be 'kde', 'mc' or 'adaptive', got {pvalue!r}")
+        self._pvalue         = pvalue
+        self._adaptive_stages = tuple(adaptive_stages)
+        self._adaptive_h     = adaptive_h
         self._simulate_and_evaluate(cores=cores, gamma=gamma, include_flagged=include_flagged,
                                     seed=seed)
 
@@ -606,6 +619,34 @@ class TreeSimulator:
                                                    columns=traits_to_simulate_pastml.index).to_numpy(),
             branch_cap=self._resolved_branch_cap(),
         )
+        pv = getattr(self, '_pvalue', 'kde')
+        if pv in ('mc', 'adaptive'):
+            from .adaptive import two_sided_p, refine_pvalues
+            r = self.simulation_result
+            r['p_kde'] = r['p-value']
+            if pv == 'mc':
+                r['p-value'] = two_sided_p(r['n_le'], r['n_ge'], r['n_null'])
+            else:
+                names = list(traits_to_simulate_pastml.index)
+                obs_tr = self.obsdf_modified.reindex(index=[l.name for l in self.tree],
+                                                     columns=names).to_numpy()
+                obs_prev = self.obsdf_modified.reindex(columns=names).mean().to_numpy()
+                # pairs are aligned with self.obspairs (compres keeps input order)
+                pair_names = np.column_stack([r['first'].astype(str), r['second'].astype(str)])
+                ref = refine_pvalues(
+                    self.tree, traits_to_simulate_pastml, pair_names, np.asarray(self.obspairs, float),
+                    r['n_le'].to_numpy(), r['n_ge'].to_numpy(), r['n_null'].to_numpy(),
+                    stages=self._adaptive_stages, h=self._adaptive_h,
+                    gain_mask=gm, loss_mask=lm, obs_prevalence=obs_prev, obs_traits=obs_tr,
+                    seed=None if seed is None else seed + 101,
+                    emergence=getattr(self, '_emergence', 'dist'),
+                    emergence_scale=getattr(self, '_emergence_scale', 1.0),
+                    branch_cap=self._resolved_branch_cap(),
+                    condition=getattr(self, '_condition', None),
+                    oversample=getattr(self, '_oversample', 8), gamma=gamma)
+                r['p-value'] = ref['p_mc'].to_numpy()
+                r['n_null'] = ref['n_null'].to_numpy()
+                r['mc_stage'] = ref['stage'].to_numpy()
         self.simulation_result['T1'] = self.simulation_result['first']
         self.simulation_result['T2'] = self.simulation_result['second']
 

@@ -1299,6 +1299,12 @@ def process_batch(index: int, sim_readonly: np.ndarray, pairs: np.ndarray, obspa
 
     kde_pvals_ant, kde_pvals_syn, medians, normalization_factors = map(np.array, zip(*results))
 
+    # Empirical tail counts over the same total_trials**2 null values (no KDE).
+    # Ties count against the pair.  Used by pvalue='mc' / 'adaptive'.
+    tol = 1e-9
+    n_le = (batch_cooc <= current_obspairs[:, None] + tol).sum(axis=1)
+    n_ge = (batch_cooc >= current_obspairs[:, None] - tol).sum(axis=1)
+
     # Vectorized calculation of final results.
     # The direction is chosen after looking at the data, so the p-value is the
     # two-sided  2 * min(left tail, right tail), capped at 1.  Using the bare
@@ -1314,6 +1320,9 @@ def process_batch(index: int, sim_readonly: np.ndarray, pairs: np.ndarray, obspa
         "p-value": min_pvals.tolist(),
         "direction": directions.tolist(),
         "effect size": effect_sizes.tolist(),
+        "n_le": n_le.tolist(),
+        "n_ge": n_ge.tolist(),
+        "n_null": [batch_cooc.shape[1]] * len(pair_batch),
     }
 
     return batch_res
@@ -1330,7 +1339,8 @@ def compres(sim: np.ndarray, pairs: np.ndarray, obspairs: np.ndarray, batch_size
     """
     res: Dict[str, List] = {
         "pair": [], "first": [], "second": [],
-        "direction": [], "p-value": [], "effect size": []
+        "direction": [], "p-value": [], "effect size": [],
+        "n_le": [], "n_ge": [], "n_null": []
     }
 
     sim = np.asarray(sim, order="C")
