@@ -101,7 +101,8 @@ def run_simphyni(args):
     config_args = [
         f"samples={samples_file_out}",
         f"temp_dir={args.temp_dir}",
-        f"prefilter=False", #{args.prefilter}", #Top level removal of prefilter funtion due to variable performance and minimal efficiency gains. May reimplement in later version
+        # the Fisher pre-filter is off in the CLI (variable performance, small speed gain)
+        "prefilter=False",
         f"plot={args.plot}",
         f"directory={outdir}",
         f"save_object={args.save_object}",

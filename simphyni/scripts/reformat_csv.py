@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 # Ensure the scripts directory is on sys.path so traits_io can be imported
 # both when run as a script (Snakemake) and when imported as a package module.
 sys.path.insert(0, str(Path(__file__).parent))
-from traits_io import SCAN_CHUNK, _is_parquet, load_trait_columns
+from traits_io import SCAN_CHUNK, _is_parquet
 
 
 def reformat_string_for_filepath(s):
