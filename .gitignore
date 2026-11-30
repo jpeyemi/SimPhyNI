@@ -34,3 +34,6 @@ tests/.DS_Store
 *.err
 build/
 dev/
+
+# macOS
+.DS_Store
