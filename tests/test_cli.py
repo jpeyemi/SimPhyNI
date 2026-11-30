@@ -339,3 +339,26 @@ def test_runsimphyni_selects_flow_for_new_acr(mock_read_csv, mock_sim_class, moc
     assert call_kwargs.kwargs.get("counting") == "FLOW" or call_kwargs.args[1] == "FLOW"
 
 
+
+
+@patch('subprocess.run')
+@patch('pandas.DataFrame.to_csv')
+@patch('os.makedirs')
+@patch('os.path.exists')
+def test_snakemake_passthrough_and_scheduler(mock_exists, mock_makedirs, mock_to_csv, mock_subprocess):
+    """Extra Snakemake options after `--` are forwarded without the separator, and the greedy
+    scheduler is used unless the user chose one."""
+    mock_exists.return_value = True
+    args = mock_args_obj(traits="data.csv", tree="tree.nwk", run_traits="ALL", sample_name="s",
+                         snakemake_args=["--", "--use-conda", "--conda-frontend", "conda"])
+    run_simphyni(args)
+    cmd = mock_subprocess.call_args[0][0]
+    assert "--" not in cmd
+    assert cmd[cmd.index("--use-conda") + 1] == "--conda-frontend"
+    assert cmd[cmd.index("--scheduler") + 1] == "greedy"
+
+    args = mock_args_obj(traits="data.csv", tree="tree.nwk", run_traits="ALL", sample_name="s",
+                         snakemake_args=["--", "--scheduler", "ilp"])
+    run_simphyni(args)
+    cmd = mock_subprocess.call_args[0][0]
+    assert cmd.count("--scheduler") == 1 and cmd[cmd.index("--scheduler") + 1] == "ilp"

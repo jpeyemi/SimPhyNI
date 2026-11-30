@@ -16,6 +16,12 @@ with resources.as_file(resources.files("simphyni") / "scripts") as scripts_dir:
 with resources.as_file(resources.files("simphyni") / "envs") as envs_dir:
     ENVIRONMENT_DIRECTORY = str(envs_dir)
 
+# Directory that contains the running simphyni package. Each rule puts it on PYTHONPATH, so a
+# --use-conda run (envs/simphyni.yaml holds only the dependencies) executes the same SimPhyNI
+# version as the CLI that launched it.
+with resources.as_file(resources.files("simphyni")) as pkg_dir:
+    PKG_ROOT = str(pkg_dir.parent)
+
 samples_file = config.get("samples")
 if samples_file is None:
     raise ValueError("Must specify samples=... via --config")
@@ -121,7 +127,7 @@ rule reformat_csv:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
         # Quote script path, input, output, and string parameters
-        'python "{SCRIPTS_DIRECTORY}/reformat_csv.py" "{input.inp}" "{output.out}" {params.min_prev} {params.max_prev} "{params.run_cols}"'
+        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/reformat_csv.py" "{input.inp}" "{output.out}" {params.min_prev} {params.max_prev} "{params.run_cols}"'
 
 rule reformat_tree:
     threads: 1
@@ -132,7 +138,7 @@ rule reformat_tree:
     conda:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
-        'python "{SCRIPTS_DIRECTORY}/reformat_tree.py" "{input.inp}" "{output.out}"'
+        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/reformat_tree.py" "{input.inp}" "{output.out}"'
 
 # reconstruction_method controls which ancestral reconstruction pipeline is used:
 #   'legacy'   -> original pastml CLI + GL_tab.py  (two-step, subprocess-based)
@@ -198,7 +204,7 @@ rule pastml:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
         # Note: We do not typically quote flags (e.g. --{prefilter}), only their values if they exist
-        'python "{SCRIPTS_DIRECTORY}/run_pastml.py" '
+        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/run_pastml.py" '
         '--inputs_file "{input.inputsFile}" '
         '--tree_file "{input.tree}" '
         '--outdir "{params.outdir}" '
@@ -220,7 +226,7 @@ rule aggregatepastml:
     conda:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
-        'python "{SCRIPTS_DIRECTORY}/GL_tab.py" '
+        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/GL_tab.py" '
         '"{input.inputsFile}" "{input.tree}" "{params.pastml_folder}" "{output.annotation}"'
 
 # --- API pipeline: single script, Python API, configurable reconstruction mode -
@@ -240,7 +246,7 @@ rule ancestral_reconstruction:
     conda:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
-        'python "{SCRIPTS_DIRECTORY}/run_ancestral_reconstruction.py" '
+        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/run_ancestral_reconstruction.py" '
         '--inputs_file "{input.inputsFile}" '
         '--tree_file "{input.tree}" '
         '--output_csv "{output.annotation}" '
@@ -267,7 +273,7 @@ if acr_shard_size > 0:
         conda:
             f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
         shell:
-            'python "{SCRIPTS_DIRECTORY}/split_traits.py" '
+            'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/split_traits.py" '
             '--inputs_file "{input.inp}" '
             '--output_dir "{output.shard_dir}" '
             '--shard_size {params.shard_size}'
@@ -289,7 +295,7 @@ if acr_shard_size > 0:
         conda:
             f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
         shell:
-            'python "{SCRIPTS_DIRECTORY}/run_ancestral_reconstruction.py" '
+            'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/run_ancestral_reconstruction.py" '
             '--inputs_file "{input.inputsFile}" '
             '--tree_file "{input.tree}" '
             '--output_csv "{output.annotation}" '
@@ -343,7 +349,7 @@ rule SimPhyNI:
     conda:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
-        'python "{SCRIPTS_DIRECTORY}/runSimPhyNI.py" '
+        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/runSimPhyNI.py" '
         '-p "{input.pastml}" '
         '-s "{input.systems}" '
         '-t "{input.tree}" '

@@ -141,6 +141,10 @@ def run_simphyni(args):
     # Snakemake's default ILP scheduler calls pulp's bundled CBC solver, which PyPI ships only
     # as an x86 binary on macOS ("Bad CPU type" on Apple Silicon without Rosetta). The greedy
     # scheduler needs no solver and loses nothing for this per-sample workflow.
+    # extra Snakemake options follow a "--" separator (simphyni run ... -- --use-conda); argparse
+    # keeps the separator in the REMAINDER list, and Snakemake would reject it
+    if args.snakemake_args and args.snakemake_args[0] == "--":
+        args.snakemake_args = args.snakemake_args[1:]
     if not any(str(a).startswith("--scheduler") for a in args.snakemake_args):
         extra_args += ["--scheduler", "greedy"]
 
