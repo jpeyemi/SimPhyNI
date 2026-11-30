@@ -140,12 +140,6 @@ rule reformat_tree:
     shell:
         'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/reformat_tree.py" "{input.inp}" "{output.out}"'
 
-# reconstruction_method controls which ancestral reconstruction pipeline is used:
-#   'legacy'   -> original pastml CLI + GL_tab.py  (two-step, subprocess-based)
-#   'api'      -> run_ancestral_reconstruction.py  (single-step, Python API)
-# Default: 'api'.  Override with --config reconstruction_method=legacy
-reconstruction_method = config.get('reconstruction_method', 'api')
-
 # acr_shard_size: when > 0, split trait CSV into chunks of this many columns
 # and run ancestral_reconstruction as one job per shard (lower per-job memory,
 # scales across cluster nodes).  Set via --config acr_shard_size=20000.
@@ -186,48 +180,6 @@ pastml_flag = "--pastml" if use_pastml else ""
 # Override with:  --config acr_mode=empirical
 acr_mode = config.get('acr_mode', 'ml')
 acr_mode_flag = f"--acr_mode {acr_mode}" if not use_pastml else ""
-
-# --- Legacy pipeline: pastml CLI + GL_tab aggregation (unchanged) ----------
-
-rule pastml:
-    threads: 64
-    input:
-        inputsFile=rules.reformat_csv.output.out,
-        tree=rules.reformat_tree.output.out
-    output:
-        outfile= f"{base_tmp}/{{sample}}/1-PastML/out.txt"
-    params:
-        outdir=lambda w: os.path.join(base_tmp, w.sample, "1-PastML"),
-        max_workers=lambda wildcards, threads: threads,
-        runtype=lambda w: len(run_dict.get(w.sample, []))
-    conda:
-        f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
-    shell:
-        # Note: We do not typically quote flags (e.g. --{prefilter}), only their values if they exist
-        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/run_pastml.py" '
-        '--inputs_file "{input.inputsFile}" '
-        '--tree_file "{input.tree}" '
-        '--outdir "{params.outdir}" '
-        '--max_workers {params.max_workers} '
-        '--summary_file "{output.outfile}" '
-        '-r {params.runtype} '
-        '--{prefilter}'
-
-rule aggregatepastml:
-    threads: 64
-    input:
-        inputsFile=rules.pastml.input.inputsFile,
-        tree=rules.pastml.input.tree,
-        file=rules.pastml.output.outfile
-    output:
-        annotation=f"{base_tmp}/{{sample}}/2-Events/pastmlout.csv"
-    params:
-        pastml_folder = rules.pastml.params.outdir,
-    conda:
-        f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
-    shell:
-        'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/GL_tab.py" '
-        '"{input.inputsFile}" "{input.tree}" "{params.pastml_folder}" "{output.annotation}"'
 
 # --- API pipeline: single script, Python API, configurable reconstruction mode -
 
@@ -326,17 +278,10 @@ if acr_shard_size > 0:
             dfs = [pd.read_csv(f) for f in sorted(input.shards)]
             pd.concat(dfs, ignore_index=True).to_csv(output[0], index=False)
 
-# --- Route SimPhyNI to the selected pipeline output ---------------------
-
-def _pastml_annotation(wildcards):
-    if reconstruction_method == 'legacy':
-        return f"{base_tmp}/{wildcards.sample}/2-Events/pastmlout.csv"
-    return f"{base_tmp}/{wildcards.sample}/1-PastML-api/pastmlout.csv"
-
 rule SimPhyNI:
     threads: 64
     input:
-        pastml=_pastml_annotation,
+        pastml=f"{base_tmp}/{{sample}}/1-PastML-api/pastmlout.csv",
         systems=rules.reformat_csv.output.out,
         tree=rules.reformat_tree.output.out
     output:

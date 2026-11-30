@@ -2,7 +2,6 @@
 """
 run_ancestral_reconstruction.py
 ================================
-Replaces the two-step `pastml.py` + `GL_tab.py` pipeline.
 
 Default engine: fast_binary_acr — a Numba-accelerated F81 implementation
 that is 16,000–19,000× faster than PastML (~6 ms/trait in ML mode vs ~8 s
@@ -937,8 +936,6 @@ def main():
     parser.add_argument("--chunk-size", type=int, default=10_000, dest="chunk_size",
                         help="Number of traits processed per memory chunk "
                              "(lower = less peak RAM; default: 10000)")
-    parser.add_argument("--summary_file", default=None,
-                        help="Optional text summary of run status")
     parser.add_argument(
         "--reconstruction", choices=["all", "JOINT", "MPPA"],
         default="all",
@@ -1224,11 +1221,7 @@ def main():
         f"Engine                 : {'PastML' if args.pastml else f'fast_acr[{args.acr_mode}]'}",
         "\nJob complete.",
     ]
-    if args.summary_file:
-        Path(args.summary_file).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.summary_file).write_text("\n".join(summary_lines) + "\n")
-    else:
-        print("\n".join(summary_lines))
+    print("\n".join(summary_lines))
 
 
 if __name__ == "__main__":

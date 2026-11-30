@@ -96,9 +96,7 @@ def main():
     # ----------------------
     # Load & normalise ACR parameters
     # ----------------------
-    # Read without specifying index_col so 'gene' is always a plain column regardless
-    # of whether the CSV came from the API pipeline (index=False) or the legacy
-    # pastml.py + GL_tab.py pipeline (written with a numeric index).
+    # Read without index_col so 'gene' is always a plain column.
     pastml_df = pd.read_csv(args.pastml)
 
     # If 'gene' ended up as the index name rather than a column (e.g. read with
