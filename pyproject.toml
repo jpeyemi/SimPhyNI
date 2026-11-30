@@ -65,3 +65,5 @@ exclude = ["tests*"]
     "Snakefile.py",
     "envs/*.yaml"
 ]
+[tool.pytest.ini_options]
+markers = ["slow: end-to-end runs of the CLI (golden-output regression); skip with -m 'not slow'"]
