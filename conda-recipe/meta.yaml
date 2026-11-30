@@ -20,7 +20,8 @@ requirements:
     - pip
     - setuptools >=75.8.0
     - wheel
-  # conda-build accepts conda packages only (no `pip:` block); all of these are on conda-forge
+  # conda-build accepts conda packages only (no `pip:` block); all are on conda-forge except
+  # snakemake-minimal (bioconda): build with -c conda-forge -c bioconda
   run:
     - python >=3.11,<3.13
     - ete3 >=3.1.3
