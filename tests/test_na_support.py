@@ -18,9 +18,8 @@ import pytest
 import numpy as np
 import pandas as pd
 from ete3 import Tree
-from unittest.mock import patch
 
-from simphyni import TreeSimulator, build_clade_mask
+from simphyni import TreeSimulator
 from simphyni.Simulation.pair_statistics import pair_statistics
 from simphyni.scripts.reformat_csv import _binarize
 from simphyni.scripts.fast_binary_acr import (
@@ -323,63 +322,6 @@ class TestACRWithNA:
         # With no informative data, all marginals should be close to pi1_init
         # pi1_init = 0.01 (fallback when n_known=0)
         assert np.all(np.isfinite(result.marginal_p1))
-
-
-# ==========================================
-#  5. CLADE MASKING — NA tips
-# ==========================================
-
-class TestCladeMaskNA:
-
-    @pytest.fixture
-    def balanced_tree(self):
-        return Tree("((T1:1.0,T2:1.0)Int1:1.0,(T3:1.0,T4:1.0)Int2:1.0)Root:0.0;", format=1)
-
-    def test_clade_mask_skips_na_tips(self, balanced_tree):
-        """NA tips are not counted as minority leaves."""
-        obsdf = pd.DataFrame({
-            'G': [1.0, np.nan, 0.0, 0.0],
-        }, index=['T1', 'T2', 'T3', 'T4'])
-        gm, lm, mrca_bl = build_clade_mask(balanced_tree, obsdf, ['G'], {'G': 0})
-        # Only T1 is a minority leaf (T2 is NA, not minority)
-        nodes = list(balanced_tree.traverse())
-        node_names_eligible = {nodes[i].name for i, v in enumerate(gm[:, 0]) if v}
-        assert 'T1' in node_names_eligible
-        # T2 should NOT drive MRCA selection
-        # MRCA of [T1] alone is T1
-        assert node_names_eligible == {'T1'}
-
-    def test_clade_mask_all_na_gets_false_mask(self, balanced_tree):
-        """All-NaN trait → no minority leaves → mask is all-False."""
-        obsdf = pd.DataFrame({
-            'G': [np.nan, np.nan, np.nan, np.nan],
-        }, index=['T1', 'T2', 'T3', 'T4'])
-        gm, lm, mrca_bl = build_clade_mask(balanced_tree, obsdf, ['G'], {'G': 0})
-        assert not gm[:, 0].any()
-        assert mrca_bl[0] == pytest.approx(0.0)
-
-    def test_clade_mask_na_does_not_crash(self, balanced_tree):
-        """build_clade_mask does not raise on NaN values."""
-        obsdf = pd.DataFrame({
-            'G': [1.0, np.nan, 0.0, np.nan],
-        }, index=['T1', 'T2', 'T3', 'T4'])
-        # Should not raise ValueError from int(NaN)
-        gm, lm, mrca_bl = build_clade_mask(balanced_tree, obsdf, ['G'], {'G': 0})
-        assert gm.shape[1] == 1
-
-    def test_clade_mask_mixed_na_correct_mrca(self, balanced_tree):
-        """With some NA, MRCA is computed from measured minority leaves only."""
-        obsdf = pd.DataFrame({
-            'G': [1.0, 1.0, np.nan, 0.0],  # T3 is NA
-        }, index=['T1', 'T2', 'T3', 'T4'])
-        gm, lm, mrca_bl = build_clade_mask(balanced_tree, obsdf, ['G'], {'G': 0})
-        nodes = list(balanced_tree.traverse())
-        eligible = {nodes[i].name for i, v in enumerate(gm[:, 0]) if v}
-        # Minority leaves: T1, T2 (both have value 1 when root_state=0)
-        # MRCA of T1,T2 = Int1; eligible = {Int1, T1, T2}
-        assert 'Int1' in eligible
-        assert 'T1' in eligible
-        assert 'T2' in eligible
 
 
 # ==========================================

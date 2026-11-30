@@ -107,16 +107,7 @@ def run_simphyni(args):
         f"save_object={args.save_object}",
         f"include_flagged={args.include_flagged}",
         f"seed={getattr(args, 'seed', None) if getattr(args, 'seed', None) is not None else ''}",
-        f"emergence={getattr(args, 'emergence', 'none')}",
-        f"condition={getattr(args, 'condition', 'prevalence')}",
-        f"oversample={getattr(args, 'oversample', 8)}",
-        f"branch_cap={getattr(args, 'branch_cap', 'iqr')}",
-        f"eligibility={getattr(args, 'eligibility', 'none')}",
-        f"null={getattr(args, 'null', 'default')}",
         f"trials={getattr(args, 'trials', 512)}",
-        f"gate_p={getattr(args, 'gate_p', 0.05)}",
-        f"combine={getattr(args, 'combine', 'max')}",
-        f"lineage={getattr(args, 'lineage', 'none')}",
         f"composite={getattr(args, 'composite', False)}",
         f"refine_p={getattr(args, 'refine_p', 0.01)}",
         f"refine_max_pairs={getattr(args, 'refine_max_pairs', 5000)}",
@@ -203,7 +194,6 @@ def main():
                     "co-occurrence or avoidance beyond what the phylogeny explains. "
                     "See docs/USER_GUIDE.md for details.",
         formatter_class=_Fmt)
-    S = argparse.SUPPRESS
 
     inp = run_parser.add_argument_group("input")
     inp.add_argument("-T", "--traits", help="Trait table (.csv or .parquet): rows = tips, columns = binary traits (single run)")
@@ -229,10 +219,6 @@ def main():
     out.add_argument("--temp-dir", default="tmp", help="Directory for intermediate files; 'tmp' means <outdir>/tmp")
 
     st = run_parser.add_argument_group("statistics")
-    st.add_argument("--null", choices=["default", "legacy", "anchored", "anchored-screen"], default="default",
-                    metavar="{default,legacy}",
-                    help="default = phylogenetically weighted anchored null with calibrated tails; "
-                         "legacy = the SimPhyNI <= 2.0 null (unweighted, prevalence-conditioned)")
     st.add_argument("--refine-p", type=float, default=0.01,
                     help="Re-test pairs with p below this using --refine-n fresh replicates (0 disables)")
     st.add_argument("--refine-max-pairs", type=int, default=5000, help="At most this many pairs are re-tested")
@@ -244,15 +230,6 @@ def main():
     st.add_argument("--include-flagged", action=argparse.BooleanOptionalAction, default=True,
                     help="Keep pairs with traits whose null may be miscalibrated (marked null_calibrated=False)")
     st.add_argument("--seed", type=int, default=None, help="Random seed for reproducible results")
-    st.add_argument("--branch-cap", choices=["iqr", "none"], default="iqr", help=S)
-    # developer / legacy options: accepted, not shown in --help (see docs/USER_GUIDE.md, "Advanced options")
-    st.add_argument("--lineage", choices=["none", "soft_auto", "soft", "mrca"], default="none", help=S)
-    st.add_argument("--combine", choices=["max", "mean"], default="max", help=S)
-    st.add_argument("--gate-p", type=float, default=0.05, help=S)
-    st.add_argument("--emergence", choices=["none", "dist", "scaled", "soft", "mrca"], default="none", help=S)
-    st.add_argument("--condition", choices=["prevalence", "footprint", "none"], default="prevalence", help=S)
-    st.add_argument("--oversample", type=int, default=8, help=S)
-    st.add_argument("--eligibility", choices=["none", "phylogroup", "adaptive"], default="none", help=S)
 
     ex = run_parser.add_argument_group("execution")
     ex.add_argument("-c", "--cores", type=int, help="Maximum cores; if omitted, all available")

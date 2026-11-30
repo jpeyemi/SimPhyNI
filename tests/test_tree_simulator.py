@@ -1,8 +1,7 @@
 import pytest
 import pandas as pd
 import numpy as np
-from unittest.mock import MagicMock, patch
-from ete3 import Tree
+from unittest.mock import patch
 
 # Adjust import based on your package structure
 from simphyni import TreeSimulator
@@ -207,12 +206,10 @@ def test_full_computational_pipeline_verification():
     
 
     sim.initialize_simulation_parameters(pre_filter=False)
-    # Legacy (unconditioned) null: this test checks data hand-off and the
-    # direction / significance logic.  Under the default conditioned null a
-    # single shared 2-tip clade is (correctly) not significant on a 4-tip
-    # tree - see test_calibration.test_single_shared_clade_is_not_significant.
-    sim.run_simulation(condition=None, branch_cap=None, emergence='dist',
-                       statistic='logor', pvalue='kde', trials=64)
+    # Checks data hand-off and direction.  A single shared 2-tip clade on a 4-tip
+    # tree is (correctly) not significant under the null - see
+    # test_calibration.test_single_shared_clade_is_not_significant.
+    sim.run_simulation(seed=0)
     
     res = sim.result
 
@@ -228,39 +225,34 @@ def test_full_computational_pipeline_verification():
     row_corr = get_row('Corr1', 'Corr2')
     assert row_corr is not None
     assert row_corr['direction'] == 1, "Perfect correlation should be direction 1"
-    assert row_corr['pval_naive'] < 0.05, "Perfect correlation should be significant"
     
     # Check Perfect Anticorrelation Result
     row_anti = get_row('Anti1', 'Anti2')
     assert row_anti is not None
     assert row_anti['direction'] == -1, "Perfect anticorrelation should be direction -1"
-    assert row_anti['pval_naive'] < 0.05, "Perfect anticorrelation should be significant"
+    assert res['pval_naive'].between(0, 1).all()
     
-    # Check Noise (Implicitly tested by absence of assertion failure above,
-    # but we can verify it exists and is likely not sig based on our mock logic)
-    row_noise = get_row('Corr1', 'Noise')
-    if row_noise is not None:
-        assert np.isclose(row_noise['pval_naive'],0.5,atol=0.45) # Based on our mock logic for names not matching
+    assert len(res) == 10                                    # every pair of 5 traits
+
+
+def test_run_simulation_passes_options_to_run_anchored(basic_simulator):
+    """run_simulation() forwards the test options and the IQR branch cap to run_anchored."""
+    basic_simulator.initialize_simulation_parameters(pre_filter=False)
+    n = len(basic_simulator.pairs)
+    fake = pd.DataFrame({"p-value": np.full(n, 0.5), "direction": 1, "effect size": 0.0,
+                         "obs_stat": 0.0, "effect_lor": 0.0, "effect_se": 1.0,
+                         "gated": False, "refined": False})
+    with patch("simphyni.Simulation.fastsim.run_anchored", return_value=fake) as m:
+        basic_simulator.run_simulation(seed=3, trials=256, refine_p=0, composite=True)
+    kw = m.call_args.kwargs
+    assert kw["trials"] == 256 and kw["refine_p"] is None and kw["composite"] is True
+    assert kw["seed"] == 3 and np.isfinite(kw["branch_cap"])
+    assert len(basic_simulator.result) == n
 
 
 # ==========================================
 # TESTS: Pastml data validation compatibility
 # ==========================================
-
-def test_check_pastml_data_accepts_legacy_format():
-    """Legacy JOINT-only pastml CSV (no marginal cols) passes _check_pastml_data."""
-    tree_str = "((A:1,B:1):1,C:2);"
-    obs = pd.DataFrame({'G1': [1, 0, 0]}, index=['A', 'B', 'C'])
-    legacy_pml = pd.DataFrame({
-        'gene': ['G1'],
-        'gains': [1.0], 'losses': [0.5],
-        'dist': [0.5], 'loss_dist': [0.3],
-        # No marginal columns — simulates pastml.py + GL_tab.py output
-    })
-    # Should construct without raising AssertionError
-    sim = TreeSimulator(tree_str, legacy_pml, obs)
-    assert sim.pastml is not None
-
 
 def test_check_pastml_data_accepts_new_acr_format():
     """New ACR CSV with marginal columns also passes _check_pastml_data."""
@@ -282,58 +274,3 @@ def test_check_pastml_data_accepts_new_acr_format():
     assert sim.pastml is not None
 
 
-# ==========================================
-# TESTS: run_simulation mask passthrough
-# ==========================================
-
-def test_run_simulation_without_masks_calls_sim_correctly(basic_simulator):
-    """run_simulation() without masks passes gain_mask=None to simulate_glrates_bit."""
-    basic_simulator.initialize_simulation_parameters(pre_filter=False)
-
-    with patch("simphyni.Simulation.tree_simulator.simulate_glrates_bit") as mock_sim:
-        mock_sim.return_value = pd.DataFrame({
-            "pair": [], "first": [], "second": [],
-            "direction": [], "p-value": [], "effect size": [],
-        })
-        try:
-            basic_simulator.run_simulation()
-        except Exception:
-            pass  # result processing may fail on empty df; that's fine for this test
-
-        if mock_sim.called:
-            call_kwargs = mock_sim.call_args.kwargs
-            assert call_kwargs.get("gain_mask") is None
-            assert call_kwargs.get("loss_mask") is None
-
-
-def test_run_simulation_with_masks_subselects_columns(basic_simulator):
-    """
-    run_simulation() sub-selects mask columns to match only the traits being simulated.
-    When gene_order contains more traits than simulated, only relevant columns are passed.
-    """
-    basic_simulator.initialize_simulation_parameters(pre_filter=False)
-
-    # Build a mask for 6 traits, but only G1..G4 are in the simulator
-    n_nodes = len(list(basic_simulator.tree.traverse()))
-    all_genes = ["G1", "G2", "G3", "G4", "G5", "G6"]
-    gain_mask = np.ones((n_nodes, len(all_genes)), dtype=bool)
-    loss_mask = np.zeros((n_nodes, len(all_genes)), dtype=bool)
-
-    with patch("simphyni.Simulation.tree_simulator.simulate_glrates_bit") as mock_sim:
-        mock_sim.return_value = pd.DataFrame({
-            "pair": [], "first": [], "second": [],
-            "direction": [], "p-value": [], "effect size": [],
-        })
-        try:
-            basic_simulator.run_simulation(gain_mask=gain_mask, loss_mask=loss_mask,
-                                            gene_order=all_genes)
-        except Exception:
-            pass
-
-        if mock_sim.called:
-            call_kwargs = mock_sim.call_args.kwargs
-            passed_gm = call_kwargs.get("gain_mask")
-            if passed_gm is not None:
-                # Sub-selected mask should have at most len(simulated_traits) columns
-                n_simulated = len(np.unique(basic_simulator.pairs.flatten()))
-                assert passed_gm.shape[1] <= n_simulated

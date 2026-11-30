@@ -1,17 +1,20 @@
 """
-Simulation and scoring for the default null model of SimPhyNI 3.
+Simulation and scoring for the SimPhyNI 3 null model.
 
-sim_bit_fast       : Numba simulation of the gain/loss process for scalar rates
-                     with optional per-branch rate multipliers.  Each branch uses
-                     the exact two-state CTMC transition probabilities (any number
-                     of changes; the older sim_bit allowed at most one per branch);
-                     each 64-trial word draws its Bernoulli mask by geometric skipping.
-anchored_scores    : vectorised anchored scoring.  Every pair gets the observed
-                     first trait against the second trait's replicates and the
-                     reverse, and the larger p is reported.  Tails are exact
-                     Monte-Carlo counts; beyond the most extreme replicate a
-                     generalized Pareto (GPD) tail is fitted (gpd_tail).  The
-                     Gaussian-KDE tail is kept only as a non-default alternative.
+sim_bit_fast   : Numba simulation of the gain/loss process for every trait, tips in
+                 tree leaf order, 64 replicates per uint64 word.  Each branch uses the
+                 exact two-state CTMC transition probabilities (any number of changes);
+                 each word draws its Bernoulli mask by geometric skipping.  Optional
+                 per-branch eligibility (used by the pair-region null).
+gsc_weights    : Gerstein-Sonnhammer-Chothia tip weights (phylogenetic down-weighting
+                 of closely related tips).
+anchored_scores: GSC-weighted log odds ratio of every pair, scored as the observed
+                 first trait against the second trait's replicates and the reverse;
+                 the larger p is reported.  Tails are exact Monte-Carlo counts; beyond
+                 the most extreme replicate a generalized Pareto (GPD) tail is fitted
+                 (gpd_tail).
+run_anchored   : the full test (simulate, score, refine small p with fresh replicates,
+                 optional composite pair-region null).
 """
 from __future__ import annotations
 
@@ -21,7 +24,6 @@ import time
 import numpy as np
 import pandas as pd
 from numba import njit, prange
-from scipy.special import ndtr
 
 
 # ---------------------------------------------------------------------------
@@ -100,9 +102,7 @@ def _sim_kernel(preorder, parent, bl, leaf_idx, gain_rate, loss_rate, root, n_ch
 
 
 TIMINGS: dict = {}       # stage -> seconds for the last run_anchored call
-TAIL = ["gpd"]           # tail estimator beyond the sample: "gpd" (default) or "kde"
-GPD_FRAC = [0.1]         # share of the null used as GPD exceedances
-GPD_XI_MIN = [0.0]       # lower bound on the GPD shape (0 = exponential tail or heavier)
+GPD_FRAC = 0.1           # share of the null used as GPD exceedances (first stage)
 
 
 class _TreeArr:
@@ -151,6 +151,29 @@ def unpack_u8(L, trials):
 # Vectorised anchored scoring
 # ---------------------------------------------------------------------------
 
+def gsc_weights(tree, branch_cap=None):
+    """Gerstein-Sonnhammer-Chothia tip weights on capped lengths, scaled to sum to n_tips."""
+    leaves = list(tree)
+    pos = {l: i for i, l in enumerate(leaves)}
+    wts = np.zeros(len(leaves))
+    below = {}
+    for node in tree.traverse("postorder"):
+        bl = 0.0 if node.up is None else (node.dist if branch_cap is None else min(node.dist, branch_cap))
+        if node.is_leaf():
+            idx = np.array([pos[node]])
+            wts[idx] += bl
+        else:
+            idx = np.concatenate([below.pop(c) for c in node.children])
+            cur = wts[idx]
+            tot = cur.sum()
+            wts[idx] += bl * (cur / tot if tot > 0 else np.full(len(idx), 1.0 / len(idx)))
+        below[node] = idx
+    if wts.sum() <= 0:
+        return np.ones(len(leaves))
+    return wts * len(leaves) / wts.sum()
+
+
+
 def _lor(a, s1, s2, W, eps=1.0):
     return np.log(((a + eps) * (W - s1 - s2 + a + eps)) / ((s1 - a + eps) * (s2 - a + eps)))
 
@@ -180,34 +203,14 @@ def _tail_kernel(co, so_a, sr_b, stat, W, eps):
 
 
 @njit(parallel=True, cache=True, fastmath=True)
-def _kde_kernel(co, so_a, sr_b, stat, W, eps, h):
-    """Gaussian-KDE left/right tails of stat under each entry's null (bandwidth h)."""
-    E, N = co.shape
-    pl = np.zeros(E); pr = np.zeros(E)
-    r2 = math.sqrt(2.0)
-    for e in prange(E):
-        s1 = so_a[e]; st = stat[e]; hh = h[e]
-        acc = 0.0
-        for k in range(N):
-            a = co[e, k]; s2 = sr_b[e, k]
-            v = math.log(((a + eps) * (W - s1 - s2 + a + eps)) / ((s1 - a + eps) * (s2 - a + eps)))
-            acc += 0.5 * math.erfc(-(st - v) / (hh * r2))
-        pl[e] = acc / N
-        pr[e] = 1.0 - pl[e]
-    return pl, pr
-
-
-@njit(parallel=True, cache=True, fastmath=True)
-def _tail_kernel_idx(C, ai, pj, so_a, srblk, stat, W, eps, h, want_kde):
-    """As _tail_kernel/_kde_kernel but reading C[ai[e], pj[e], :] and srblk[pj[e], :]
-    in place.  With want_kde, entries with h[e] > 0 also get KDE tails."""
+def _tail_kernel_idx(C, ai, pj, so_a, srblk, stat, W, eps):
+    """As _tail_kernel but reading C[ai[e], pj[e], :] and srblk[pj[e], :] in place."""
     E = ai.shape[0]; N = C.shape[2]
     le = np.zeros(E, np.int64); ge = np.zeros(E, np.int64)
-    mu = np.zeros(E); var = np.zeros(E); pl = np.full(E, np.nan)
-    r2 = math.sqrt(2.0)
+    mu = np.zeros(E); var = np.zeros(E)
     for e in prange(E):
         s1 = so_a[e]; st = stat[e]; x = ai[e]; y = pj[e]
-        l = 0; g = 0; sm = 0.0; sq = 0.0; acc = 0.0; hh = h[e]
+        l = 0; g = 0; sm = 0.0; sq = 0.0
         for k in range(N):
             a = C[x, y, k]; s2 = srblk[y, k]
             v = math.log(((a + eps) * (W - s1 - s2 + a + eps)) / ((s1 - a + eps) * (s2 - a + eps)))
@@ -216,14 +219,10 @@ def _tail_kernel_idx(C, ai, pj, so_a, srblk, stat, W, eps, h, want_kde):
             if v >= st - 1e-9:
                 g += 1
             sm += v; sq += v * v
-            if want_kde and hh > 0:
-                acc += 0.5 * math.erfc(-(st - v) / (hh * r2))
         le[e] = l; ge[e] = g
         m = sm / N
         mu[e] = m; var[e] = max(sq / N - m * m, 0.0)
-        if want_kde and hh > 0:
-            pl[e] = acc / N
-    return le, ge, mu, var, pl
+    return le, ge, mu, var
 
 
 @njit(parallel=True, cache=True, fastmath=True)
@@ -238,7 +237,7 @@ def _null_values_idx(C, ai, pj, so_a, srblk, W, eps):
     return out
 
 
-def gpd_tail(null, stat, frac=0.1):
+def gpd_tail(null, stat, frac=GPD_FRAC):
     """Two-sided tail p from a generalized-Pareto fit to each row's exceedances.
 
     For each side the top frac of the null (ascending for the left side, after
@@ -251,7 +250,6 @@ def gpd_tail(null, stat, frac=0.1):
     """
     E, N = null.shape
     M = max(int(round(frac * N)), 10)
-    out = np.empty(E)
     srt = np.sort(null, axis=1)
     for side in (1, -1):
         z = srt[:, ::-1] * 1.0 if side == 1 else -srt                   # descending in the tail
@@ -264,7 +262,7 @@ def gpd_tail(null, stat, frac=0.1):
         denom = np.maximum(a0 - 2 * a1, 1e-12)
         k = a0 / denom - 2.0                                            # Hosking-Wallis shape (k = -xi)
         sig = 2.0 * a0 * a1 / denom
-        xi = np.clip(-k, GPD_XI_MIN[0], 0.9)
+        xi = np.clip(-k, 0.0, 0.9)
         sig = np.maximum(a0 * (1.0 - xi), 1e-9)                         # mean excess = sigma / (1 - xi)
         ex = np.maximum(x - u, 0.0)
         with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
@@ -285,47 +283,37 @@ def gpd_tail(null, stat, frac=0.1):
     return np.minimum(1.0, 2.0 * np.minimum(left, right))
 
 
-def _score_block(C, ai, pj, so_a, srblk, st, W, kde_below=1, tail="gpd"):
+def _score_block(C, ai, pj, so_a, srblk, st, W, gpd_below=1, frac=GPD_FRAC):
+    """Monte-Carlo p for each entry; entries with fewer than gpd_below null values as
+    extreme as the statistic (on the nearer side) go through gpd_tail."""
     N = C.shape[2]
-    z = np.zeros(len(ai))
-    le, ge, mu, var, _ = _tail_kernel_idx(C, ai, pj, so_a, srblk, st, float(W), 1.0, z, False)
+    le, ge, mu, var = _tail_kernel_idx(C, ai, pj, so_a, srblk, st, float(W), 1.0)
     pe = np.minimum(1.0, 2.0 * (np.minimum(le, ge) + 1.0) / (N + 1.0))
-    small = np.minimum(le, ge) < kde_below
-    if small.any() and tail == "gpd":
+    small = np.minimum(le, ge) < gpd_below
+    if small.any():
         idx = np.flatnonzero(small)
         for c0 in range(0, idx.size, 20000):
             ii = idx[c0:c0 + 20000]
             nv = _null_values_idx(C, ai[ii], pj[ii], so_a[ii], srblk, float(W), 1.0)
-            pe[ii] = gpd_tail(nv, st[ii], GPD_FRAC[0])
-    elif small.any():
-        sd1 = np.sqrt(var[small] * N / max(N - 1, 1))
-        h = np.maximum((N * 3.0 / 4.0) ** (-0.2) * sd1, 1e-6)
-        _, _, _, _, pl = _tail_kernel_idx(C, ai[small], pj[small], so_a[small], srblk, st[small],
-                                          float(W), 1.0, h, True)
-        pe[small] = np.minimum(1.0, 2.0 * np.minimum(pl, 1.0 - pl))
+            pe[ii] = gpd_tail(nv, st[ii], frac)
     return pe, mu, np.sqrt(var)
 
 
-def _score_cells(co, so_a, sr_b, st, W, kde_below):
+def _score_cells(co, so_a, sr_b, st, W, gpd_below=1, frac=GPD_FRAC):
     co = np.ascontiguousarray(co, dtype=np.float32)
     sr_b = np.ascontiguousarray(sr_b, dtype=np.float32)
     so_a = np.ascontiguousarray(so_a, dtype=np.float64); st = np.ascontiguousarray(st, dtype=np.float64)
     N = co.shape[1]
     le, ge, mu, var = _tail_kernel(co, so_a, sr_b, st, float(W), 1.0)
     pe = np.minimum(1.0, 2.0 * (np.minimum(le, ge) + 1.0) / (N + 1.0))
-    small = np.minimum(le, ge) < kde_below
-    if small.any() and TAIL[0] == "gpd":
+    small = np.minimum(le, ge) < gpd_below
+    if small.any():
         null = _lor(co[small].astype(np.float64), so_a[small][:, None], sr_b[small].astype(np.float64), W)
-        pe[small] = gpd_tail(null, st[small], GPD_FRAC[0])
-    elif small.any():
-        sd1 = np.sqrt(var[small] * N / max(N - 1, 1))                       # ddof=1
-        h = np.maximum((N * 3.0 / 4.0) ** (-0.2) * sd1, 1e-6)
-        pl, pr = _kde_kernel(co[small], so_a[small], sr_b[small], st[small], float(W), 1.0, h)
-        pe[small] = np.minimum(1.0, 2.0 * np.minimum(pl, pr))
+        pe[small] = gpd_tail(null, st[small], frac)
     return pe, mu, np.sqrt(var)
 
 
-def _score_masked(U, obs0, valid, w, a, b):
+def _score_masked(U, obs0, valid, w, a, b, frac=GPD_FRAC):
     """Anchored entries with tips missing in either trait removed (per entry)."""
     m = (valid[:, a] & valid[:, b]).astype(np.float32)
     wm = m * w[:, None].astype(np.float32)                        # n x E
@@ -342,16 +330,17 @@ def _score_masked(U, obs0, valid, w, a, b):
     pe = np.minimum(1.0, 2.0 * (np.minimum(le, ge) + 1.0) / (N + 1.0))
     small = np.minimum(le, ge) < 1
     if small.any():
-        pe[small] = gpd_tail(null[small], stat[small], GPD_FRAC[0])
+        pe[small] = gpd_tail(null[small], stat[small], frac)
     return stat, pe, null.mean(1), null.std(1)
 
 
-def anchored_entries(U, obs, w, anchors, partners, batch=256, kde_below=1,
+def anchored_entries(U, obs, w, anchors, partners, batch=256, gpd_below=1, frac=GPD_FRAC,
                      dense_min=20000, pblock=256, ablock=256):
     """For each (anchor a, partner b): the observed anchor against b's replicates.
 
     U   : (n_tips, n_traits, N) uint8 replicates
-    obs : (n_tips, n_traits) 0/1 observed
+    obs : (n_tips, n_traits) 0/1 observed, NaN = missing
+    gpd_below, frac : tail options of _score_block (frac = GPD exceedance share)
     Small requests gather per batch; large ones (all-vs-all screens) use blocked
     float32 matrix products, observed anchors x partner-replicate blocks.
     Returns stat, two-sided p, mean and sd of the null, per entry.
@@ -369,12 +358,13 @@ def anchored_entries(U, obs, w, anchors, partners, batch=256, kde_below=1,
         na_e = has_na[anchors] | has_na[partners]
         ok = np.flatnonzero(~na_e)
         if ok.size:
-            r = anchored_entries(U, obs0, w, anchors[ok], partners[ok], batch, kde_below, dense_min, pblock, ablock)
+            r = anchored_entries(U, obs0, w, anchors[ok], partners[ok], batch, gpd_below, frac,
+                                 dense_min, pblock, ablock)
             stat[ok], p[ok], mu[ok], sd[ok] = r
         bad = np.flatnonzero(na_e)
         for c0 in range(0, bad.size, max(1, batch // 4)):
             e = bad[c0:c0 + max(1, batch // 4)]
-            stat[e], p[e], mu[e], sd[e] = _score_masked(U, obs0, valid, w, anchors[e], partners[e])
+            stat[e], p[e], mu[e], sd[e] = _score_masked(U, obs0, valid, w, anchors[e], partners[e], frac)
         return stat, p, mu, sd
     W = float(w.sum())
     Ow = (obs * w[:, None]).astype(np.float32)                   # n x T
@@ -389,7 +379,7 @@ def anchored_entries(U, obs, w, anchors, partners, batch=256, kde_below=1,
             e = slice(s, min(E, s + batch))
             a, b = anchors[e], partners[e]
             co = np.einsum("te,tek->ek", Ow[:, a], U[:, b, :].astype(np.float32))
-            p[e], mu[e], sd[e] = _score_cells(co, so[a], sr[b], stat[e], W, kde_below)
+            p[e], mu[e], sd[e] = _score_cells(co, so[a], sr[b], stat[e], W, gpd_below, frac)
         return stat, p, mu, sd
     pb_of = partners // pblock
     order = np.argsort(pb_of, kind="stable")
@@ -409,92 +399,29 @@ def anchored_entries(U, obs, w, anchors, partners, batch=256, kde_below=1,
             C = (Ow[:, a0:a1].T @ Uf).reshape(a1 - a0, p1 - p0, N)
             p[grp], mu[grp], sd[grp] = _score_block(
                 C, (anchors[grp] - a0).astype(np.int64), (partners[grp] - p0).astype(np.int64),
-                so[anchors[grp]].astype(np.float64), srblk, stat[grp].astype(np.float64), W, kde_below,
-                TAIL[0])
+                so[anchors[grp]].astype(np.float64), srblk, stat[grp].astype(np.float64), W, gpd_below,
+                frac)
     return stat, p, mu, sd
 
 
-def anchored_scores(U, obs, w, pairs_index, combine="max", batch=256, kde_below=1):
-    """Anchored p-values for pairs (i, j): max (or mean) over both anchors."""
+def anchored_scores(U, obs, w, pairs_index, batch=256, gpd_below=1, frac=GPD_FRAC):
+    """Anchored p-values for pairs (i, j): the larger p over both anchors (valid if
+    either trait's null model is right)."""
     i, j = pairs_index[:, 0], pairs_index[:, 1]
     anchors = np.concatenate([i, j]); partners = np.concatenate([j, i])
-    stat, p, mu, sd = anchored_entries(U, obs, w, anchors, partners, batch, kde_below)
+    stat, p, mu, sd = anchored_entries(U, obs, w, anchors, partners, batch, gpd_below, frac)
     P = len(i)
-    p1, p2 = p[:P], p[P:]
-    pv = np.maximum(p1, p2) if combine == "max" else np.minimum(1.0, (p1 + p2) / 2)
+    pv = np.maximum(p[:P], p[P:])
     m = 0.5 * (mu[:P] + mu[P:]); s_ = np.sqrt(0.5 * (sd[:P] ** 2 + sd[P:] ** 2))
     st = stat[:P]
     return pd.DataFrame({"p-value": pv, "direction": np.where(st >= m, 1, -1),
                          "effect size": (st - m) / np.maximum(s_, 1e-9), "obs_stat": st,
-                         "effect_lor": st - m, "effect_se": s_, "p_min": np.nan})
+                         "effect_lor": st - m, "effect_se": s_})
 
 
 # ---------------------------------------------------------------------------
-# Lineage-overlap gate and pair-region null
+# Pair-region null (--composite)
 # ---------------------------------------------------------------------------
-
-def tip_distance_matrix(ta):
-    """Patristic distances between tips (capped lengths), tips in tree leaf order."""
-    n_nodes = len(ta.parent)
-    depth = np.zeros(n_nodes)
-    for v in ta.preorder:
-        if ta.parent[v] >= 0:
-            depth[v] = depth[ta.parent[v]] + ta.bl[v]
-    L = ta.leaf_idx
-    anc = np.zeros((len(L), n_nodes), dtype=np.float32)
-    for r, v in enumerate(L):
-        u = v
-        while u >= 0:
-            anc[r, u] = 1.0
-            u = ta.parent[u]
-    shared = (anc * ta.bl.astype(np.float32)) @ anc.T
-    d = depth[L]
-    return d[:, None] + d[None, :] - 2 * shared
-
-
-def _nearest(D, X):
-    """For presence matrix X (n x K), distance from every tip to the nearest present tip."""
-    big = np.where(X.T[:, None, :] > 0, D[None, :, :], np.inf)        # K x n x n
-    return big.min(axis=2).T                                          # n x K
-
-
-def nn_similarity(D, Dmean, A, B, dA=None, dB=None):
-    """-log of the mean nearest-presence distance between A and B over the mean distance.
-    A, B : (n, K) presence matrices (columns paired).  Larger = more co-localised."""
-    dB = _nearest(D, B) if dB is None else dB
-    dA = _nearest(D, A) if dA is None else dA
-    ma = np.where(A > 0, dB, 0.0).sum(0) / np.maximum(A.sum(0), 1)
-    mb = np.where(B > 0, dA, 0.0).sum(0) / np.maximum(B.sum(0), 1)
-    ma = np.where(np.isfinite(ma), ma, Dmean); mb = np.where(np.isfinite(mb), mb, Dmean)
-    return -np.log(0.5 * (ma + mb) / Dmean + 1e-6)
-
-
-def overlap_gate(D, obs, U, pairs_index, K=64, q=0.95):
-    """Flag pairs whose observed lineage overlap (nn_similarity) exceeds the q-quantile
-    of the overlap between each observed trait and the partner's null replicates."""
-    iu = np.triu_indices(D.shape[0], 1)
-    Dmean = D[iu].mean()
-    K = min(K, U.shape[2])
-    cache_obs, cache_rep = {}, {}
-    def dobs(t):
-        if t not in cache_obs:
-            cache_obs[t] = _nearest(D, obs[:, [t]].astype(float))[:, 0]
-        return cache_obs[t]
-    def drep(t):
-        if t not in cache_rep:
-            cache_rep[t] = _nearest(D, U[:, t, :K].astype(float))
-        return cache_rep[t]
-    nn_obs = np.empty(len(pairs_index)); thr = np.empty(len(pairs_index))
-    for k, (i, j) in enumerate(pairs_index):
-        a = obs[:, [i]].astype(float); b = obs[:, [j]].astype(float)
-        nn_obs[k] = nn_similarity(D, Dmean, a, b, dobs(i)[:, None], dobs(j)[:, None])[0]
-        A1 = np.repeat(a, K, 1); B1 = U[:, j, :K].astype(float)
-        s1 = nn_similarity(D, Dmean, A1, B1, np.repeat(dobs(i)[:, None], K, 1), drep(j))
-        A2 = U[:, i, :K].astype(float); B2 = np.repeat(b, K, 1)
-        s2 = nn_similarity(D, Dmean, A2, B2, drep(i), np.repeat(dobs(j)[:, None], K, 1))
-        thr[k] = np.quantile(np.concatenate([s1, s2]), q)
-    return nn_obs > thr, nn_obs, thr
-
 
 def region_eligibility(ta, obs, root_states, pairs_index, tips_names=None):
     """Union of the MRCA clades of A's and B's non-root-state tips, per pair.
@@ -532,143 +459,83 @@ def region_eligibility(ta, obs, root_states, pairs_index, tips_names=None):
 
 
 # ---------------------------------------------------------------------------
-# Full candidate pipeline
+# Refinement and the full test
 # ---------------------------------------------------------------------------
 
-def run_anchored(tree, trait_params, pairs_index, obs_traits, trials=512, branch_cap=None,
-                 seed=None, weighted=True, combine="max", gate=None, gate_q=0.95, gate_p=None,
-                 refine_p=None, refine_stages=(4096, 32768), refine_h=10, info=None,
-                 lineage=None, tau=0.1, sup_p=0.05, composite=False, confine_alpha=0.1,
-                 chunk=2000, refine_mode="gpd", refine_n=32768, refine_frac=0.01, xi_min=0.0,
-                 refine_tiers=None, refine_max_pairs=None, tail="gpd", p_unrestricted=0.5):
-    """Weighted anchored test with optional lineage-overlap gate (pair-region null for
-    gated pairs) and Monte-Carlo refinement of pairs with p < refine_p.
+def refine_gpd(tree, ta, trait_params, pairs_index, obs, w, cand, N=32768, frac=0.01,
+               rng=None, max_traits=48, batch=4, elig=None):
+    """Second stage for candidate pairs: fresh N replicates per trait, anchored
+    tails with a GPD fitted to the top `frac` of each null (Knijnenburg et al.
+    2009).  Processes candidates in groups of <= max_traits traits.
+    elig : optional (n_traits, n_nodes) eligibility, as for sim_bit_fast."""
+    rng = rng or np.random.default_rng()
+    out = np.empty(len(cand))
+    order = np.argsort(pairs_index[cand, 0], kind="stable")
+    groups, cur, cur_t = [], [], set()
+    for c in order:
+        i, j = pairs_index[cand[c]]
+        if len(cur_t | {i, j}) > max_traits and cur:
+            groups.append(cur); cur, cur_t = [], set()
+        cur.append(c); cur_t |= {i, j}
+    if cur:
+        groups.append(cur)
+    for g in groups:
+        g = np.array(g)
+        pi = pairs_index[cand[g]]
+        tr = np.unique(pi)
+        loc = {t: k for k, t in enumerate(tr)}
+        el = None if elig is None else np.asarray(elig)[tr]
+        U = unpack_u8(sim_bit_fast(tree, trait_params.iloc[tr], N, None, int(rng.integers(2**31)), ta, el), N)
+        lp = np.array([[loc[a], loc[b]] for a, b in pi])
+        r = anchored_scores(U, obs[:, tr], w, lp, batch=batch, gpd_below=10**9, frac=frac)
+        out[g] = r["p-value"].to_numpy()
+    return out
 
+
+def run_anchored(tree, trait_params, pairs_index, obs_traits, trials=512, branch_cap=None,
+                 seed=None, refine_p=0.01, refine_n=32768, refine_frac=0.01,
+                 refine_max_pairs=5000, composite=False, sup_p=0.05, chunk=2000):
+    """The default SimPhyNI test: GSC-weighted anchored scores against `trials`
+    replicates per trait, then pairs with p < refine_p (at most refine_max_pairs,
+    smallest p first) re-tested with refine_n fresh replicates and a GPD tail fitted
+    to the top refine_frac of each null.
+
+    composite : also test pairs BH-significant at level sup_p under a null restricted
+                to the union of both traits' MRCA clades, and report the larger p.
+    obs_traits : (n_tips, n_traits) in tree leaf order, NaN = missing.
     Returns a DataFrame aligned to pairs_index.
     """
-    from .uncertainty import gsc_weights
     TIMINGS.clear()
-    GPD_XI_MIN[0] = xi_min
-    TAIL[0] = tail
     _t = [time.perf_counter()]
     def lap(name):
         now = time.perf_counter(); TIMINGS[name] = TIMINGS.get(name, 0.0) + now - _t[0]; _t[0] = now
     ta = tree_arrays(tree, branch_cap)
     _o = np.asarray(obs_traits, float)
-    obs = (np.nan_to_num(_o) > 0.5).astype(np.float32)          # NA -> absent (model fitting only)
+    obs = (np.nan_to_num(_o) > 0.5).astype(np.float32)          # NA -> absent (region model only)
     obs_sc = np.where(np.isnan(_o), np.nan, obs).astype(np.float32)   # NA kept for scoring
-    w = gsc_weights(tree, branch_cap).astype(np.float32) if weighted else np.ones(obs.shape[0], np.float32)
+    w = gsc_weights(tree, branch_cap).astype(np.float32)
     rng = np.random.default_rng(seed)
-    mult = None
-    if lineage == "soft_auto":
-        tau, scores = choose_tau(tree, ta, obs, trait_params, seed=int(rng.integers(2**31)))
-        if info is not None:
-            info["tau"] = tau; info["tau_scores"] = scores
-        lineage = None if tau is None else "soft"
-    if lineage == "soft_adaptive":
-        conf, pit = confined_traits(tree, ta, obs, trait_params, alpha=confine_alpha,
-                                    seed=int(rng.integers(2**31)))
-        mult = np.ones((obs.shape[1], len(ta.parent)))
-        if conf.any():
-            ms = lineage_multipliers(tree, ta, obs, trait_params, "soft", tau=tau)
-            mult[conf] = ms[conf]
-        if info is not None:
-            info["confined"] = conf
-        trait_params = scale_subsizes(trait_params, ta, mult)
-        lineage = None
-    if lineage in ("mrca", "soft", "dist", "adaptive"):
-        Up = None
-        if lineage == "adaptive":
-            Up = sim_bit_fast(tree, trait_params, trials, branch_cap, int(rng.integers(2**31)), ta)
-        mult = lineage_multipliers(tree, ta, obs, trait_params, lineage, tau=tau, U_packed=Up,
-                                   trials=trials, gene_names=list(trait_params.index))
-        trait_params = scale_subsizes(trait_params, ta, mult)
-    hidden = None
-    if lineage == "hidden_emission":
-        from .hidden import HiddenModel
-        root_ = trait_params["root_state"].to_numpy().astype(int)
-        hidden = HiddenModel(ta, obs, root_, seed=int(rng.integers(2**31)))
-        trait_params = hidden.scaled_params(trait_params)
-        _hp = trait_params
-        sim_fn_h = lambda idx, N, sd: hidden.simulate(_hp, np.asarray(idx), N, sd)
-    elif lineage == "hidden_ml":
-        from .hidden import CovarionModel
-        hidden = CovarionModel(ta, obs, trait_params, seed=int(rng.integers(2**31)))
-        sim_fn_h = lambda idx, N, sd: hidden.simulate(idx, N, sd)
-    elif lineage == "hidden":
-        from .hidden import BayesCovarionModel
-        hidden = BayesCovarionModel(ta, obs, trait_params, p_unrestricted=p_unrestricted)
-        sim_fn_h = lambda idx, N, sd: hidden.simulate(idx, N, sd)
-        TIMINGS["hidden_mean_p_restricted"] = float(np.mean(hidden.p_restricted))
-    if hidden is not None and info is not None:
-        info["hidden"] = hidden
-    lap("setup+lineage_model")
-    if hidden is not None:
-        sim_fn = sim_fn_h
-        U = unpack_u8(sim_fn(np.arange(len(trait_params)), trials, int(rng.integers(2**31))), trials)
-    else:
-        sim_fn = None
-        U = unpack_u8(sim_bit_fast(tree, trait_params, trials, branch_cap, int(rng.integers(2**31)), ta,
-                                   mult), trials)
+    lap("setup")
+    U = unpack_u8(sim_bit_fast(tree, trait_params, trials, branch_cap, int(rng.integers(2**31)), ta),
+                  trials)
     lap("simulate")
-    res = anchored_scores(U, obs_sc, w, pairs_index, combine)
+    res = anchored_scores(U, obs_sc, w, pairs_index)
     res["gated"] = False
     res["refined"] = False
     lap("score")
-    if refine_p is not None and refine_mode == "gpd":
-        # one or more tiers: (p threshold, replicates, GPD exceedance share); each tier
-        # uses fresh replicates for the pairs still below its threshold
-        tiers = refine_tiers or [(refine_p, refine_n, refine_frac)]
-        for ti, (tp, tn, tf) in enumerate(tiers):
-            pv_ = res["p-value"].to_numpy()
-            cand = np.flatnonzero(pv_ < tp)
-            if refine_max_pairs and cand.size > refine_max_pairs:
-                cand = np.sort(cand[np.argsort(pv_[cand], kind="stable")[:refine_max_pairs]])
-            if cand.size:
-                pr = refine_gpd(tree, ta, trait_params, pairs_index, obs_sc, w, cand, N=int(tn),
-                                frac=tf, combine=combine, rng=rng, mult=mult, sim_fn=sim_fn)
-                res.loc[cand, "p-value"] = pr
-                res.loc[cand, "refined"] = True
-            TIMINGS[f"refined_pairs_t{ti}"] = int(cand.size)
-            lap(f"refine_t{ti}")
-
-    if gate == "overlap":
-        D = tip_distance_matrix(ta)
-        # Only pairs that could be called need the check (gate_p=None: all pairs).
-        cand = np.arange(len(pairs_index)) if gate_p is None else \
-            np.flatnonzero(res["p-value"].to_numpy() < gate_p)
-        flag = np.zeros(len(pairs_index), bool)
-        res["overlap"] = np.nan
+    if refine_p:
+        pv_ = res["p-value"].to_numpy()
+        cand = np.flatnonzero(pv_ < refine_p)
+        if refine_max_pairs and cand.size > refine_max_pairs:
+            cand = np.sort(cand[np.argsort(pv_[cand], kind="stable")[:refine_max_pairs]])
         if cand.size:
-            f_c, nn_obs, thr = overlap_gate(D, obs, U, pairs_index[cand], q=gate_q)
-            flag[cand] = f_c
-            res.loc[cand, "overlap"] = nn_obs
-        if flag.any():
-            gp = pairs_index[flag]
-            root = trait_params["root_state"].to_numpy().astype(int)
-            E, rbl = region_eligibility(ta, obs, root, gp)
-            # two copies per gated pair, restricted to the pair's region
-            src = gp.reshape(-1)
-            P2 = trait_params.iloc[src].copy()
-            rb = np.repeat(rbl, 2)
-            P2["gain_subsize"] = rb; P2["loss_subsize"] = rb
-            el = np.repeat(E, 2, axis=0)
-            Ur = unpack_u8(sim_bit_fast(tree, P2, trials, branch_cap, int(rng.integers(2**31)), ta, el), trials)
-            # entries: observed A vs region copy of B, observed B vs region copy of A
-            n_g = len(gp)
-            Ucat = np.concatenate([U[:, :0, :], Ur], axis=1)       # copies only
-            obs_cat = obs[:, src]                                  # observed columns aligned to copies
-            k = np.arange(n_g)
-            pi = np.stack([2 * k, 2 * k + 1], axis=1)
-            rres = anchored_scores(Ucat, obs_sc[:, src], w, pi, combine)
-            idx = np.flatnonzero(flag)
-            for c in ("p-value", "direction", "effect size"):
-                res.loc[idx, c] = rres[c].to_numpy()
-            res.loc[idx, "gated"] = True
+            res.loc[cand, "p-value"] = refine_gpd(tree, ta, trait_params, pairs_index, obs_sc, w, cand,
+                                                  N=int(refine_n), frac=refine_frac, rng=rng)
+            res.loc[cand, "refined"] = True
+        TIMINGS["refined_pairs_t0"] = int(cand.size)
+        lap("refine_t0")
 
-    if gate == "overlap":
-        lap("gate")
-    if lineage == "sup" or composite:
+    if composite:
         # Composite null: independence under the whole-tree model OR under the
         # pair-region model; report the supremum p.  BH/BY are monotone (larger
         # p-values never add rejections), so the region null is only needed for
@@ -698,8 +565,8 @@ def run_anchored(tree, trait_params, pairs_index, obs_traits, trials=512, branch
             gp = pairs_index[cand[c0:c0 + chunk]]
             src, P2, el, kp = _region_setup(gp)
             Ur = unpack_u8(sim_bit_fast(tree, P2, trials, branch_cap, int(rng.integers(2**31)), ta, el), trials)
-            pr_all[c0:c0 + len(gp)] = anchored_scores(Ur, obs_sc[:, src], w, kp, combine)["p-value"].to_numpy()
-        if refine_p is not None and refine_mode == "gpd":
+            pr_all[c0:c0 + len(gp)] = anchored_scores(Ur, obs_sc[:, src], w, kp)["p-value"].to_numpy()
+        if refine_p:
             # refine the region p of at most refine_max_pairs candidates overall
             rc = np.flatnonzero(pr_all < refine_p)
             if refine_max_pairs and rc.size > refine_max_pairs:
@@ -707,244 +574,12 @@ def run_anchored(tree, trait_params, pairs_index, obs_traits, trials=512, branch
             for c0 in range(0, rc.size, chunk):
                 sel = rc[c0:c0 + chunk]
                 src, P2, el, kp = _region_setup(pairs_index[cand[sel]])
-                pr_all[sel] = refine_gpd(tree, ta, P2, kp, obs_sc[:, src], w, np.arange(len(sel)), N=refine_n,
-                                         frac=refine_frac, combine=combine, rng=rng, mult=el)
+                pr_all[sel] = refine_gpd(tree, ta, P2, kp, obs_sc[:, src], w, np.arange(len(sel)),
+                                         N=refine_n, frac=refine_frac, rng=rng, elig=el)
             TIMINGS["composite_refined"] = int(rc.size)
         res.loc[cand, "p_region"] = pr_all
         res.loc[cand, "gated"] = pr_all > res.loc[cand, "p-value"].to_numpy()
         res.loc[cand, "p-value"] = np.maximum(res.loc[cand, "p-value"].to_numpy(), pr_all)
         TIMINGS["composite_pairs"] = int(cand.size)
         lap("composite")
-
-    if refine_p is not None and refine_mode == "mc":
-        cand = np.flatnonzero((res["p-value"].to_numpy() < refine_p) & ~res["gated"].to_numpy())
-        if cand.size:
-            from .uncertainty import anchored_mc_pairs
-            def _simulate(tidx, N):
-                return unpack_u8(sim_bit_fast(tree, trait_params.iloc[tidx], N, branch_cap,
-                                              int(rng.integers(2**31)), ta), N)
-            mc = anchored_mc_pairs(_simulate, pairs_index[cand], obs, refine_stages[0],
-                                   weights=w, stages=tuple(refine_stages[1:]), h=refine_h,
-                                   combine=combine)
-            res.loc[cand, "p-value"] = mc["p-value"].to_numpy()
-            res.loc[cand, "refined"] = True
-            res.loc[cand, "n_null"] = mc["n_null"].to_numpy()
-        lap("refine")
     return res
-
-
-# ---------------------------------------------------------------------------
-# Per-trait lineage accessibility (model refinement)
-# ---------------------------------------------------------------------------
-
-def _under_and_depth(ta):
-    n_nodes = len(ta.parent); L = ta.leaf_idx
-    under = np.zeros((n_nodes, len(L)), dtype=bool)
-    for r, v in enumerate(L):
-        u = v
-        while u >= 0:
-            under[u, r] = True
-            u = ta.parent[u]
-    depth = np.zeros(n_nodes); level = np.zeros(n_nodes)
-    for v in ta.preorder:
-        if ta.parent[v] >= 0:
-            depth[v] = depth[ta.parent[v]] + ta.bl[v]; level[v] = level[ta.parent[v]] + 1
-    return under, depth, level
-
-
-def trait_clades(ta, obs, root_states):
-    """(n_traits, n_nodes) bool: nodes in the MRCA clade (incl. its stem) of each
-    trait's non-root-state tips, and the MRCA node index."""
-    under, depth, level = _under_and_depth(ta)
-    T = obs.shape[1]
-    C = np.ones((T, len(ta.parent)), dtype=bool); M = np.zeros(T, dtype=int)
-    for t in range(T):
-        m = obs[:, t] != root_states[t]
-        if not m.any():
-            continue
-        cand = np.flatnonzero(under[:, m].all(axis=1))
-        mrca = cand[np.argmax(level[cand])]
-        M[t] = mrca
-        C[t] = ~(under & ~under[mrca]).any(axis=1)
-    return C, M
-
-
-def node_distances(ta):
-    n = len(ta.parent)
-    anc = np.zeros((n, n), dtype=np.float32)          # anc[v, u] = 1 if u on path root..v (incl v)
-    for v in range(n):
-        u = v
-        while u >= 0:
-            anc[v, u] = 1.0
-            u = ta.parent[u]
-    depth = anc @ ta.bl.astype(np.float32)
-    shared = (anc * ta.bl.astype(np.float32)) @ anc.T
-    return depth[:, None] + depth[None, :] - 2 * shared
-
-
-def lineage_multipliers(tree, ta, obs, trait_params, mode, tau=0.1, U_packed=None, trials=None,
-                        depth_frac=0.2, alpha=0.05, gene_names=None):
-    """Per-trait branch rate multipliers (n_traits, n_nodes in preorder), each from
-    the trait's own data only.
-
-    mrca     : 1 inside the trait's MRCA clade, 0 elsewhere
-    soft     : exp(-d / (tau * mean tip depth)), d = distance from the MRCA node
-               for branches outside the clade (1 inside)
-    dist     : 1 where the node is at or below the trait's emergence depth
-    adaptive : phylogroups excluded when the trait is absent there and an
-               unrestricted simulation (U_packed) almost never leaves them empty
-    """
-    root = trait_params["root_state"].to_numpy().astype(int)
-    T = obs.shape[1]
-    if mode == "mrca":
-        C, _ = trait_clades(ta, obs, root)
-        return C.astype(float)
-    if mode == "soft":
-        C, M = trait_clades(ta, obs, root)
-        D = node_distances(ta)
-        _, depth, _ = _under_and_depth(ta)
-        scale = tau * depth[ta.leaf_idx].mean()
-        mult = np.exp(-D[M] / max(scale, 1e-12))
-        return np.where(C, 1.0, mult)
-    if mode == "dist":
-        # thresholds come from ACR on uncapped lengths: compare uncapped depths
-        raw = np.array([0.0 if n.up is None else n.dist for n in ta.nodes])
-        depth = np.zeros(len(raw))
-        for v in ta.preorder:
-            if ta.parent[v] >= 0:
-                depth[v] = depth[ta.parent[v]] + raw[v]
-        d = np.nan_to_num(trait_params["dist"].to_numpy(float), posinf=0.0)
-        m = (depth[None, :] >= d[:, None]).astype(float)
-        m[m.sum(1) == 0] = 1.0                      # never leave a trait without branches
-        return m
-    if mode == "adaptive":
-        from .simulation import adaptive_phylogroup_mask
-        obsdf = pd.DataFrame(obs, index=[l.name for l in tree], columns=list(gene_names))
-        gm, lm, frac, n_excl = adaptive_phylogroup_mask(
-            tree, U_packed, trials, obsdf, list(gene_names),
-            pd.Series(root, index=list(gene_names)), depth_frac, alpha)
-        lvl = list(tree.traverse())
-        pos = {n: i for i, n in enumerate(lvl)}
-        order = [pos[n] for n in ta.nodes]
-        return gm[order, :].T.astype(float)
-    raise ValueError(f"unknown lineage mode {mode!r}")
-
-
-def scale_subsizes(trait_params, ta, mult):
-    """Rescale rate denominators by the accessible share of (capped) branch length."""
-    P = trait_params.copy()
-    tot = ta.bl.sum()
-    frac = (mult * ta.bl[None, :]).sum(1) / max(tot, 1e-12)
-    frac = np.clip(frac, 1e-6, 1.0)
-    P["gain_subsize"] = P["gain_subsize"].to_numpy(float) * frac
-    P["loss_subsize"] = P["loss_subsize"].to_numpy(float) * frac
-    return P
-
-
-def clade_spread(under, X):
-    """log(MRCA clade size / number present) for each column of X (n_tips x K, 0/1).
-    Larger = more scattered across the tree.  Columns with < 2 present get NaN."""
-    cnt = under.astype(np.float32) @ X.astype(np.float32)          # nodes x K
-    tot = X.sum(0)
-    size = under.sum(1).astype(float)
-    full = cnt >= tot[None, :] - 0.5
-    clade = np.where(full, size[:, None], np.inf).min(0)            # smallest node holding all
-    out = np.log(clade / np.maximum(tot, 1))
-    out[tot < 2] = np.nan
-    return out
-
-
-def choose_tau(tree, ta, obs, trait_params, grid=(0.05, 0.1, 0.2, 0.5, 1.0, 2.0, None),
-               K=64, seed=None):
-    """Pick the soft-accessibility scale whose simulated single-trait clade spread
-    matches the observed one across traits (KS distance of per-trait PIT values to
-    uniform).  Uses no pair information.  Returns (tau or None, {tau: ks})."""
-    under, _, _ = _under_and_depth(ta)
-    root = trait_params["root_state"].to_numpy().astype(int)
-    minority = np.where(root[None, :] == 1, 1 - obs, obs)            # non-root-state tips
-    s_obs = np.array([clade_spread(under, minority[:, [t]])[0] for t in range(obs.shape[1])])
-    rng = np.random.default_rng(seed)
-    scores = {}
-    for tau in grid:
-        if tau is None:
-            mult, P = None, trait_params
-        else:
-            mult = lineage_multipliers(tree, ta, obs, trait_params, "soft", tau=tau)
-            P = scale_subsizes(trait_params, ta, mult)
-        U = unpack_u8(sim_bit_fast(tree, P, K, None, int(rng.integers(2**31)), ta, mult), K)
-        pit = []
-        for t in range(obs.shape[1]):
-            if not np.isfinite(s_obs[t]):
-                continue
-            Xm = U[:, t, :] if root[t] == 0 else 1 - U[:, t, :]
-            sim = clade_spread(under, Xm)
-            sim = sim[np.isfinite(sim)]
-            if len(sim) < 8:
-                continue
-            u = rng.random()
-            pit.append(((sim < s_obs[t]).sum() + u * ((sim == s_obs[t]).sum() + 1)) / (len(sim) + 1))
-        pit = np.sort(np.array(pit))
-        n = len(pit)
-        ks = np.max(np.abs(pit - (np.arange(1, n + 1) - 0.5) / n)) if n else np.inf
-        scores[tau] = float(ks)
-    best = min(scores, key=scores.get)
-    return best, scores
-
-
-def confined_traits(tree, ta, obs, trait_params, K=64, alpha=0.1, seed=None):
-    """Per-trait check: is the trait's clade spread lower than its unrestricted null
-    allows?  Returns (confined bool per trait, PIT per trait).  Single-trait data only."""
-    under, _, _ = _under_and_depth(ta)
-    root = trait_params["root_state"].to_numpy().astype(int)
-    rng = np.random.default_rng(seed)
-    U = unpack_u8(sim_bit_fast(tree, trait_params, K, None, int(rng.integers(2**31)), ta), K)
-    T = obs.shape[1]
-    pit = np.full(T, np.nan)
-    for t in range(T):
-        x = obs[:, [t]] if root[t] == 0 else 1 - obs[:, [t]]
-        so = clade_spread(under, x)[0]
-        if not np.isfinite(so):
-            continue
-        Xm = U[:, t, :] if root[t] == 0 else 1 - U[:, t, :]
-        sim = clade_spread(under, Xm)
-        sim = sim[np.isfinite(sim)]
-        if len(sim) < 8:
-            continue
-        pit[t] = ((sim < so).sum() + 0.5 * (sim == so).sum() + 1) / (len(sim) + 1)
-    return np.nan_to_num(pit, nan=1.0) < alpha, pit
-
-
-def refine_gpd(tree, ta, trait_params, pairs_index, obs, w, cand, N=32768, frac=0.01,
-               combine="max", rng=None, max_traits=48, batch=4, mult=None, sim_fn=None):
-    """Second stage for candidate pairs: fresh N replicates per trait, anchored
-    tails with a GPD fitted to the top `frac` of each null (Knijnenburg et al.
-    2009).  Processes candidates in groups of <= max_traits traits."""
-    rng = rng or np.random.default_rng()
-    out = np.empty(len(cand))
-    order = np.argsort(pairs_index[cand, 0], kind="stable")
-    groups, cur, cur_t = [], [], set()
-    for c in order:
-        i, j = pairs_index[cand[c]]
-        if len(cur_t | {i, j}) > max_traits and cur:
-            groups.append(cur); cur, cur_t = [], set()
-        cur.append(c); cur_t |= {i, j}
-    if cur:
-        groups.append(cur)
-    old = (TAIL[0], GPD_FRAC[0]); TAIL[0] = "gpd"; GPD_FRAC[0] = frac
-    try:
-        for g in groups:
-            g = np.array(g)
-            pi = pairs_index[cand[g]]
-            tr = np.unique(pi)
-            loc = {t: k for k, t in enumerate(tr)}
-            if sim_fn is not None:
-                U = unpack_u8(sim_fn(tr, N, int(rng.integers(2**31))), N)
-            else:
-                el = None if mult is None else np.asarray(mult)[tr]
-                U = unpack_u8(sim_bit_fast(tree, trait_params.iloc[tr], N, None, int(rng.integers(2**31)), ta, el), N)
-            lp = np.array([[loc[a], loc[b]] for a, b in pi])
-            r = anchored_scores(U, obs[:, tr], w, lp, combine, batch=batch, kde_below=10**9)
-            out[g] = r["p-value"].to_numpy()
-    finally:
-        TAIL[0], GPD_FRAC[0] = old
-    return out

@@ -12,11 +12,9 @@ Covers:
 Reuses _NEWICK_6 / _TRAIT_MATRIX / _TAXA from test_acr_scaling.py.
 """
 
-import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 from ete3 import Tree
@@ -328,7 +326,6 @@ class TestACRLazyLoad:
 # ---------------------------------------------------------------------------
 
 from simphyni import TreeSimulator  # noqa: E402
-from simphyni.Simulation.simulation import build_sim_params  # noqa: E402
 
 
 class TestTreeSimulatorLazyLoad:

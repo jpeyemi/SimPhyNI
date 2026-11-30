@@ -4,17 +4,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from ete3 import Tree, TreeNode
-from .simulation import *
 import statsmodels.stats.multitest as sm
-from typing import Literal
-from typing import List, Tuple, Set, Dict
-from .pair_statistics import pair_statistics
+from typing import Literal, Tuple
 from scipy.special import loggamma
-from scipy.stats import hypergeom
+
+from .pair_statistics import pair_statistics
+from .simulation import flag_uncalibratable_traits, iqr_branch_cap
 
 # traits_io lives in simphyni/scripts/ — add to path for bare import
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
-from traits_io import get_trait_metadata, load_trait_columns_filtered, _is_parquet
+from traits_io import get_trait_metadata, load_trait_columns_filtered
 
 class TreeSimulator:
 
@@ -320,94 +319,39 @@ class TreeSimulator:
 
         return pairs, stats
 
-    def run_simulation(self, cores=-1, gain_mask=None, loss_mask=None, gene_order=None,
-                       gamma=False, include_flagged=True, use_clade_mask=False, seed=None,
-                       emergence='none', emergence_scale=1.0, mrca_subsize='mrca',
-                       condition=None, oversample=8,
-                       eligibility=None, phylogroup_depth=0.2, adapt_alpha=0.05,
-                       branch_cap='iqr', **proto):
+    def run_simulation(self, cores=-1, include_flagged=True, seed=None, trials=512,
+                       refine_p=0.01, refine_max_pairs=5000, refine_n=32768, composite=False):
         """
-        Runs the tree simulation and stores results.
+        Simulate each trait's null and test every pair (results in self.result).
 
-        :param gain_mask: Optional boolean array (n_nodes, n_traits) — per-node gain eligibility.
-                          Must be aligned to gene_order (the full ordered list of trait names used
-                          when the mask was built). Columns are sub-selected automatically for the
-                          traits actually simulated.
-        :param loss_mask: Matching loss eligibility mask.
-        :param gene_order: List of trait names corresponding to mask columns.
-        :param gamma: If True, sample each trial's rate from the Jeffreys posterior
-                      Gamma(count + 0.5, 1/subsize) instead of using the point estimate.
-                      Widens the null for traits with few events; negligible effect for
-                      large counts.  Default False.
+        The null: each trait evolves on the tree with its marginal-reconstruction
+        rates (exact two-state transitions on every branch, branch lengths capped at
+        the IQR bound used for the rate denominators), ``trials`` replicates per trait.
+        Pairs are scored with the GSC-weighted anchored test (fastsim.run_anchored).
+
+        :param cores: unused (kept for call compatibility; Numba uses all cores).
         :param include_flagged: If True (default), pairs involving traits whose null
-                                distribution may be miscalibrated are simulated normally and
-                                marked null_calibrated=False in the results.  If False, those
-                                pairs are excluded from the results (and counted as p=1 in
+                                distribution may be miscalibrated are tested normally and
+                                marked null_calibrated=False.  If False, those pairs are
+                                excluded from the results (and counted as p=1 in
                                 multiple-testing correction).
-        :param seed: Optional int.  Makes simulation and KDE jitter reproducible.
-        :param emergence: Emergence-threshold handling: 'none' (default; no threshold), 'dist' (global root-distance
-                          threshold from ACR, the pre-2.1 default), 'scaled' (threshold x emergence_scale),
-                          'soft' (per-trial threshold ~ U(0, threshold)), or 'mrca' (events
-                          restricted to the subtree under the MRCA of tips that differ from
-                          the root state; same as use_clade_mask=True).
-        :param emergence_scale: Factor used by emergence='scaled'.
-        :param mrca_subsize: For emergence='mrca': 'mrca' recomputes rate denominators as the
-                             MRCA subtree branch length; 'original' keeps the ACR denominators.
-        :param condition: 'prevalence' (default), 'footprint' or None.  Each trait's null keeps
-                          the simulated replicates closest to the observed trait (out of
-                          trials * oversample): by prevalence, or by prevalence and
-                          parsimony changes ('footprint', robust to rate mis-estimation).
-        :param oversample: Replicates simulated per kept replicate when conditioning.
-        :param eligibility: None (default) or 'phylogroup'.  With 'phylogroup', events for
-                            each trait are restricted to the phylogroups (subtrees below
-                            the branches crossing phylogroup_depth x tree depth) in which
-                            the trait's non-root state is observed.
-        :param phylogroup_depth: Depth fraction at which phylogroups are cut.
-                            'adaptive' excludes a phylogroup only when the trait is absent
-                            from it AND an unrestricted null simulation leaves it empty in
-                            fewer than adapt_alpha of replicates (i.e. the absence is
-                            unexpected unless the lineage is closed to the trait).
-        :param adapt_alpha: Threshold for eligibility='adaptive'.
-        :param branch_cap: 'iqr' (default), None or a float.  'iqr' simulates with the same
-                           branch-length cap used for the ACR rate denominators.
-        :param proto: prototype null-model options passed to simulate_glrates_bit
-                      (rate_model, pi_source, rate_draws, prior_by_prevalence, root,
-                      simulator, fixed_k_max, statistic, pvalue, testable_filter);
-                      see Simulation/uncertainty.py.
+        :param seed: Optional int for reproducible results.
+        :param trials: Null replicates per trait.
+        :param refine_p: Pairs with p below this are re-tested with refine_n fresh
+                         replicates and a GPD tail (0 or None disables).
+        :param refine_max_pairs: At most this many smallest-p pairs are re-tested.
+        :param refine_n: Replicates per trait when re-testing.
+        :param composite: Also require significance under a null confining both traits to
+                          the union of their MRCA clades (reports the larger p).
         """
-        # Default null (explore/uncertainty): GSC-weighted statistic, anchored
-        # p-values, 512 replicates per trait, no replicate selection.  Pass
-        # statistic='logor', pvalue='kde', trials=64, condition='prevalence' for
-        # the previous default.
-        proto.setdefault('statistic', 'weighted')
-        proto.setdefault('pvalue', 'anchored_fast')
-        proto.setdefault('trials', 512)
-        if proto.get('pvalue') == 'anchored_fast':
-            # Calibrated tails: GPD beyond the 512-replicate null, and pairs with
-            # p < 0.01 (at most 5,000 per run) re-tested with 32,768 fresh replicates.
-            proto.setdefault('refine_p', 0.01)
-            proto.setdefault('refine_max_pairs', 5000)
-        self._proto          = proto
-        self._gain_mask      = gain_mask
-        self._loss_mask      = loss_mask
-        self._gene_order     = gene_order or []
-        if emergence == 'mrca':
-            use_clade_mask = True
-        self._use_clade_mask = use_clade_mask and (gain_mask is None)
-        self._emergence      = 'dist' if emergence == 'mrca' else emergence
-        self._emergence_scale = emergence_scale
-        self._mrca_subsize   = mrca_subsize
-        self._condition      = condition
-        self._oversample     = oversample
-        self._eligibility    = eligibility
-        self._phylogroup_depth = phylogroup_depth
-        self._adapt_alpha    = adapt_alpha
-        self._branch_cap     = branch_cap
-        self._simulate_and_evaluate(cores=cores, gamma=gamma, include_flagged=include_flagged,
-                                    seed=seed)
+        self._trials = trials
+        self._refine_n = refine_n
+        self._anchored_opts = dict(trials=trials, refine_p=refine_p or None,
+                                   refine_max_pairs=refine_max_pairs, refine_n=refine_n,
+                                   composite=composite)
+        self._simulate_and_evaluate(include_flagged=include_flagged, seed=seed)
 
-    def _simulate_and_evaluate(self, alpha=0.05, cores=-1, gamma=False, include_flagged=True,
-                               seed=None):
+    def _simulate_and_evaluate(self, alpha=0.05, include_flagged=True, seed=None):
         traits_to_simulate = np.unique(self.pairs.flatten())
 
         # PastML skips constant traits (< 2 unique states), so they are absent
@@ -486,87 +430,18 @@ class TreeSimulator:
         else:
             self._flagged_pair_mask = np.zeros(len(self.pairs), dtype=bool)
 
-        # Build per-trait eligibility masks for simulation
-        gm = lm = None
-        if getattr(self, '_eligibility', None) == 'phylogroup':
-            from .simulation import build_phylogroup_mask
-            gm, lm, allowed_bl = build_phylogroup_mask(
-                self.tree, self.obsdf_modified, list(traits_to_simulate),
-                traits_to_simulate_pastml['root_state'], self._phylogroup_depth,
-            )
-            # Rate denominator = eligible branch length (as for the MRCA mask)
-            traits_to_simulate_pastml = traits_to_simulate_pastml.copy()
-            traits_to_simulate_pastml['gain_subsize'] = allowed_bl
-            traits_to_simulate_pastml['loss_subsize'] = allowed_bl
-        elif getattr(self, '_eligibility', None) == 'adaptive':
-            from .simulation import (sim_bit, condition_on_prevalence, condition_on_footprint,
-                                     pack_observed, adaptive_phylogroup_mask)
-            trials = 64
-            cond = getattr(self, '_condition', None) in ('prevalence', 'footprint') and self._oversample > 1
-            obs_prev = self.obsdf_modified.reindex(columns=traits_to_simulate_pastml.index).mean().to_numpy()
-            pass_seed = None if seed is None else seed + 3
-            import contextlib, io
-            with contextlib.redirect_stdout(io.StringIO()):
-                first = sim_bit(self.tree, traits_to_simulate_pastml,
-                                trials=trials * self._oversample if cond else trials,
-                                seed=pass_seed, emergence=getattr(self, '_emergence', 'dist'),
-                                emergence_scale=getattr(self, '_emergence_scale', 1.0),
-                                branch_cap=self._resolved_branch_cap())
-            if cond and self._condition == 'prevalence':
-                first = condition_on_prevalence(first, obs_prev, trials,
-                                                seed=None if seed is None else seed + 4)
-            elif cond:
-                obs_tr = self.obsdf_modified.reindex(index=[l.name for l in self.tree],
-                                                     columns=traits_to_simulate_pastml.index).to_numpy()
-                first = condition_on_footprint(self.tree, first, pack_observed(obs_tr), trials,
-                                               seed=None if seed is None else seed + 4)
-            gm, lm, frac, n_excl = adaptive_phylogroup_mask(
-                self.tree, first, trials, self.obsdf_modified, list(traits_to_simulate),
-                traits_to_simulate_pastml['root_state'], self._phylogroup_depth, self._adapt_alpha,
-            )
-            self.excluded_phylogroups = pd.Series(n_excl, index=list(traits_to_simulate))
-            traits_to_simulate_pastml = traits_to_simulate_pastml.copy()
-            traits_to_simulate_pastml['gain_subsize'] = traits_to_simulate_pastml['gain_subsize'] * frac
-            traits_to_simulate_pastml['loss_subsize'] = traits_to_simulate_pastml['loss_subsize'] * frac
-        elif getattr(self, '_eligibility', None) not in (None, 'none'):
-            raise ValueError(f"eligibility must be None, 'phylogroup' or 'adaptive', got {self._eligibility!r}")
-        elif self._use_clade_mask:
-            from .simulation import build_clade_mask
-            root_states = traits_to_simulate_pastml['root_state']
-            gm, lm, mrca_bl = build_clade_mask(
-                self.tree, self.obsdf_modified,
-                list(traits_to_simulate),
-                root_states,
-            )
-            # Recalibrate subsize to the MRCA subtree branch length so the
-            # Poisson rate (count / subsize) matches the eligible region.
-            if getattr(self, '_mrca_subsize', 'mrca') == 'mrca':
-                traits_to_simulate_pastml = traits_to_simulate_pastml.copy()
-                traits_to_simulate_pastml['gain_subsize'] = mrca_bl
-                traits_to_simulate_pastml['loss_subsize'] = mrca_bl
-        elif getattr(self, '_gain_mask', None) is not None and self._gene_order:
-            # Legacy: explicit mask passed by the caller
-            col_idx = [self._gene_order.index(g) for g in traits_to_simulate
-                       if g in self._gene_order]
-            if col_idx:
-                gm = self._gain_mask[:, col_idx]
-                lm = self._loss_mask[:, col_idx]
-
-        self.simulation_result = simulate_glrates_bit(
-            tree=self.tree, trait_params=traits_to_simulate_pastml,
-            pairs=self.pairs, obspairs=self.obspairs, cores=cores,
-            gain_mask=gm, loss_mask=lm, gamma=gamma, seed=seed,
-            emergence=getattr(self, '_emergence', 'dist'),
-            emergence_scale=getattr(self, '_emergence_scale', 1.0),
-            condition=getattr(self, '_condition', None),
-            oversample=getattr(self, '_oversample', 8),
-            obs_prevalence=self.obsdf_modified.reindex(columns=traits_to_simulate_pastml.index)
-                               .mean().to_numpy(),
-            obs_traits=self.obsdf_modified.reindex(index=[l.name for l in self.tree],
-                                                   columns=traits_to_simulate_pastml.index).to_numpy(),
-            branch_cap=self._resolved_branch_cap(),
-            **getattr(self, '_proto', {}),
-        )
+        from .fastsim import run_anchored
+        mapping = {t: k for k, t in enumerate(traits_to_simulate_pastml.index)}
+        names = np.asarray(traits_to_simulate_pastml.index)
+        pairs_index = np.vectorize(mapping.__getitem__)(self.pairs) if len(self.pairs) else \
+            np.zeros((0, 2), dtype=int)
+        obs_traits = self.obsdf_modified.reindex(index=[l.name for l in self.tree],
+                                                 columns=traits_to_simulate_pastml.index).to_numpy()
+        res = run_anchored(self.tree, traits_to_simulate_pastml, pairs_index, obs_traits,
+                           branch_cap=iqr_branch_cap(self.tree), seed=seed, **self._anchored_opts)
+        res.insert(0, 'second', names[pairs_index[:, 1]])
+        res.insert(0, 'first', names[pairs_index[:, 0]])
+        self.simulation_result = res
         self.simulation_result['T1'] = self.simulation_result['first']
         self.simulation_result['T2'] = self.simulation_result['second']
 
@@ -575,15 +450,6 @@ class TreeSimulator:
 
         self._multiple_test_correction(alpha)
     
-    def _resolved_branch_cap(self):
-        cap = getattr(self, '_branch_cap', None)
-        if cap is None or cap == 'none':
-            return None
-        if cap == 'iqr':
-            from .simulation import iqr_branch_cap
-            return iqr_branch_cap(self.tree)
-        return float(cap)
-
     def _multiple_test_correction(self,alpha = 0.05):
         # get uncorrected results
         res = self.simulation_result
@@ -596,26 +462,6 @@ class TreeSimulator:
         pvals = res['p-value'].values 
         simulated_pairs = len(pvals)
         filtered_pairs = self.total_tests - len(pvals)
-        tf = getattr(self, '_proto', {}).get('testable_filter')
-        if tf is not None and 'p_min' in res.columns:
-            # Tarone-style filtering: pairs that cannot reach p <= tf given their
-            # margins are left out of the correction (adjusted p = 1), as are
-            # pairs never simulated.
-            testable = res['p_min'].to_numpy() <= tf
-            for name, method in (('pval_bh', 'fdr_bh'), ('pval_by', 'fdr_by'),
-                                 ('pval_bonf', 'bonferroni')):
-                adj = np.ones(simulated_pairs)
-                if testable.any():
-                    adj[testable] = sm.multipletests(pvals[testable], alpha=alpha, method=method)[1]
-                res[name] = adj
-            res['pval_naive'] = res.loc[:, 'p-value']
-            res['testable'] = testable
-            base_cols = ['T1','T2','direction','effect size','prevalence_T1','prevalence_T2',
-                         'pval_naive','pval_bh','pval_by','pval_bonf','testable']
-            if 'null_calibrated' in res.columns:
-                base_cols.append('null_calibrated')
-            self.result = res[base_cols]
-            return
         pvals = np.concatenate((np.array(pvals),np.full(filtered_pairs, 1.0)))
 
         # Benjamini-Hochberg
@@ -643,7 +489,7 @@ class TreeSimulator:
             res['effect_shrunk'] = m_
             res['lfsr'] = lfsr_
         base_cols += [c for c in ('obs_stat', 'effect_lor', 'effect_se', 'effect_shrunk', 'lfsr',
-                                  'gated', 'p_region', 'refined', 'overlap', 'n_null') if c in res.columns]
+                                  'gated', 'p_region', 'refined') if c in res.columns]
         self.result = res[base_cols]
         
 
@@ -668,7 +514,6 @@ class TreeSimulator:
         traits = sorted(set(t1) | set(t2))
         V = obs[traits].notna().to_numpy()                       # tip has a value
         X = (obs[traits].to_numpy() > 0.5)
-        n_tips_all = X.shape[0]
         col = {t: k for k, t in enumerate(traits)}
         i = np.array([col[a] for a in t1]); j = np.array([col[b] for b in t2])
         n1 = X.sum(0)
@@ -693,7 +538,6 @@ class TreeSimulator:
         long['n_T1_only'] = n1_pair - n_both
         long['n_T2_only'] = n2_pair - n_both
         long['n_neither'] = n_pair - n1_pair - n2_pair + n_both
-        n_tips = n_tips_all
         long['prevalence_T1'] = res['prevalence_T1'].to_numpy()
         long['prevalence_T2'] = res['prevalence_T2'].to_numpy()
         if 'obs_stat' in res.columns:
@@ -708,9 +552,8 @@ class TreeSimulator:
             long[c] = res[c].to_numpy()
         if 'refined' in res.columns:
             long['refined'] = res['refined'].fillna(False).astype(bool).to_numpy()
-            trials = getattr(self, '_proto', {}).get('trials', 64)
-            rn = getattr(self, '_proto', {}).get('refine_n', 32768)
-            long['n_null'] = np.where(long['refined'], rn, trials)
+            long['n_null'] = np.where(long['refined'], getattr(self, '_refine_n', 32768),
+                                      getattr(self, '_trials', 512))
         if 'p_region' in res.columns:
             long['p_region'] = res['p_region'].to_numpy()
             long['gated'] = res['gated'].fillna(False).astype(bool).to_numpy()

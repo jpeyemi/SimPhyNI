@@ -40,14 +40,7 @@ _seed = str(config.get('seed', '') or '').strip()
 def _opt(key, default):
     v = str(config.get(key, default) or default).strip()
     return v if v else default
-null_flags = (f"--emergence {_opt('emergence', 'none')} "
-              f"--condition {_opt('condition', 'prevalence')} "
-              f"--oversample {int(_opt('oversample', '8'))} "
-              f"--branch-cap {_opt('branch_cap', 'iqr')} "
-              f"--eligibility {_opt('eligibility', 'none')} "
-              f"--null {_opt('null', 'default')} --trials {int(_opt('trials', '512'))} "
-              f"--gate-p {float(_opt('gate_p', '0.05'))} --combine {_opt('combine', 'max')} "
-              f"--lineage {_opt('lineage', 'none')} "
+null_flags = (f"--trials {int(_opt('trials', '512'))} "
               + ("--composite " if str(config.get('composite', False)).lower() == 'true' else "")
               + f"--refine-p {float(_opt('refine_p', '0.01'))} "
               + f"--refine-max-pairs {int(_opt('refine_max_pairs', '5000'))} --refine-n {int(_opt('refine_n', '32768'))} "
