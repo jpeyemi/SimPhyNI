@@ -140,42 +140,11 @@ rule reformat_tree:
     shell:
         'PYTHONPATH="{PKG_ROOT}${{PYTHONPATH:+:$PYTHONPATH}}" python "{SCRIPTS_DIRECTORY}/reformat_tree.py" "{input.inp}" "{output.out}"'
 
-# reconstruction controls what run_ancestral_reconstruction.py writes to the ACR CSV,
-# which in turn determines which counting method runSimPhyNI.py can use:
-#
-#   'all' (default) — runs both JOINT and MPPA reconstruction; writes the full
-#              wide-format CSV including gains_flow, gains_markov, gains_entropy,
-#              marginal subsizes, dist_marginal, root_prob, etc.
-#              runSimPhyNI.py uses FLOW counting from the marginal columns.
-#
-#   'JOINT'    — runs JOINT reconstruction only; writes only the JOINT columns
-#              (gains, losses, gain_subsize, dist, …).  NOT usable for the
-#              simulation: runSimPhyNI.py needs the marginal (FLOW) columns and
-#              stops with an error.
-#
-#   'MPPA'     — runs MPPA reconstruction only; writes strictly marginal columns
-#              (gains_flow, gain_subsize_marginal, dist_marginal, root_prob, etc.).
-#              Enough for runSimPhyNI.py (FLOW counting).
-#
-# Override the default: --config reconstruction=MPPA (JOINT cannot drive the simulation)
-reconstruction_mode = config.get('reconstruction', 'all')
-
-# use_pastml: when True, pass --pastml to run_ancestral_reconstruction.py to
-# restore the original PastML API behaviour.
-# Default False = fast Numba engine (fast_binary_acr, ~6 ms/trait in ML mode).
-# Override with:  --config use_pastml=True
-use_pastml = config.get('use_pastml', False)
-pastml_flag = "--pastml" if use_pastml else ""
-
-# acr_mode: fast ACR optimisation mode passed via --acr_mode.
-# 'ml' (default) jointly optimises sf and π₁.
+# acr_mode: optimisation mode of the fast ACR engine (fast_binary_acr).
+# 'ml' (default) jointly optimises the rate scale and π₁.
 # 'empirical' fixes π₁ = observed frequency (~12x faster, slightly less accurate).
-# Ignored when use_pastml=True.
 # Override with:  --config acr_mode=empirical
 acr_mode = config.get('acr_mode', 'ml')
-acr_mode_flag = f"--acr_mode {acr_mode}" if not use_pastml else ""
-
-# --- API pipeline: single script, Python API, configurable reconstruction mode -
 
 rule ancestral_reconstruction:
     threads: 64
@@ -185,10 +154,8 @@ rule ancestral_reconstruction:
     output:
         annotation=f"{base_tmp}/{{sample}}/1-PastML-api/pastmlout.csv"
     params:
-        max_workers=lambda wildcards, threads: threads,
         runtype=lambda w: len(run_dict.get(w.sample, [])),
-        pastml_flag=pastml_flag,
-        acr_mode_flag=acr_mode_flag,
+        acr_mode=acr_mode,
     conda:
         f"{ENVIRONMENT_DIRECTORY}/simphyni.yaml"
     shell:
@@ -196,11 +163,9 @@ rule ancestral_reconstruction:
         '--inputs_file "{input.inputsFile}" '
         '--tree_file "{input.tree}" '
         '--output_csv "{output.annotation}" '
-        '--max_workers {params.max_workers} '
         '-r {params.runtype} '
-        '--reconstruction ' + reconstruction_mode + ' '
         '--{prefilter} '
-        '{params.pastml_flag} {params.acr_mode_flag}'
+        '--acr_mode {params.acr_mode}'
 
 rule SimPhyNI:
     threads: 64

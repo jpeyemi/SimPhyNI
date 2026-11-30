@@ -6,8 +6,7 @@ Pipeline overview (SimPhyNI 3, ``simphyni run`` defaults)
 ---------------------------------------------------------
 1. **Ancestral reconstruction** (``scripts/run_ancestral_reconstruction.py``)
    The fast Numba F81 engine (``scripts/fast_binary_acr.py``) fits each trait by
-   maximum likelihood and runs both the joint and the marginal reconstruction
-   (``--reconstruction all``).  PastML is used only with ``use_pastml=True``.
+   maximum likelihood and runs both the joint and the marginal reconstruction.
 
 2. **Parameter normalisation** (``build_sim_params()``)
    Selects counting and subsize columns from the ACR CSV and renames them to the
@@ -34,8 +33,7 @@ FLOW (used by the pipeline)
     Soft probability-flow rates from the marginal reconstruction:
     Σ max(0, P(child=1) − P(parent=1)) over all branches (losses likewise), with a
     P(parent=0)-weighted, IQR-capped branch-length denominator and dist_marginal as
-    the emergence threshold.  Needs the marginal columns written by
-    ``--reconstruction all`` or ``MPPA``; ``runSimPhyNI.py`` rejects a JOINT-only CSV.
+    the emergence threshold, all written by ``run_ancestral_reconstruction.py``.
 
 JOINT, MARKOV, ENTROPY (development only; not selectable from the CLI)
     JOINT: discrete gain/loss counts from the joint reconstruction.

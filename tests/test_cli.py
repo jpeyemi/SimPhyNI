@@ -253,7 +253,7 @@ def test_run_simphyni_falls_back_to_joint():
     assert result["gains"].iloc[0] == pytest.approx(2.0)
 
 
-def test_run_ancestral_reconstruction_accepts_uncertainty_arg(tmp_path):
+def test_run_ancestral_reconstruction_help(tmp_path):
     """ACR main() exits gracefully on --help without crashing."""
     import sys
     from simphyni.scripts.run_ancestral_reconstruction import main as acr_main

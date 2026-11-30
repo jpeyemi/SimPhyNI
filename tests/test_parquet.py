@@ -289,53 +289,38 @@ SCRIPTS_DIR = (
 # 4. ACR lazy load — per-chunk parquet loading matches direct DataFrame path
 # ---------------------------------------------------------------------------
 
-import simphyni.scripts.run_ancestral_reconstruction as acr_mod  # noqa: E402
 from simphyni.scripts.run_ancestral_reconstruction import (  # noqa: E402
-    _worker_init,
     compute_branch_upper_bound,
     label_internal_nodes,
-    reconstruct_trait,
+    reconstruct_chunk_fast,
 )
+sys.path.insert(0, str(SCRIPTS_DIR))
+from fast_binary_acr import build_obs_matrix, build_tree_arrays  # noqa: E402
+
+
+def _acr_rows(tree: Tree, df: pd.DataFrame, genes: list) -> dict:
+    """Fast-ACR statistics {gene: row} for the given traits of df."""
+    ta = build_tree_arrays(tree)
+    df = df.loc[df.index.isin(set(tree.get_leaf_names()))]
+    obs = build_obs_matrix(ta, df[genes])
+    sums = {g: int(pd.to_numeric(df[g], errors="coerce").fillna(0).sum()) for g in genes}
+    rows = reconstruct_chunk_fast(ta, obs, genes, sums, compute_branch_upper_bound(tree))
+    return {r["gene"]: r for r in rows}
 
 
 class TestACRLazyLoad:
-    @pytest.fixture(autouse=True)
-    def _restore_worker_globals(self):
-        """Save and restore acr_mod globals so this class doesn't pollute other tests."""
-        orig_tree = acr_mod._WORKER_TREE
-        orig_ub = acr_mod._WORKER_UPPER_BOUND
-        yield
-        acr_mod._WORKER_TREE = orig_tree
-        acr_mod._WORKER_UPPER_BOUND = orig_ub
-
-    def _run_single_trait(self, gene: str, df: pd.DataFrame) -> dict:
+    def test_lazy_load_parquet_matches_direct_df(self, parquet_path, trait_df):
+        """ACR statistics from columns loaded lazily from Parquet (load_trait_columns)
+        equal those from the full in-memory DataFrame."""
         tree = Tree(_NEWICK_6, format=1)
         label_internal_nodes(tree)
-        upper_bound = compute_branch_upper_bound(tree)
-        acr_mod._WORKER_TREE = tree
-        acr_mod._WORKER_UPPER_BOUND = upper_bound
-        series = df[gene].astype(str)
-        result = reconstruct_trait(gene, None, series, upper_bound, "all", int(df[gene].sum()))
-        return result
-
-    def test_lazy_load_parquet_matches_direct_df(self, parquet_path, trait_df):
-        """
-        reconstruct_trait() on a Series loaded from Parquet via load_trait_columns
-        should produce the same result as passing the Series from a full in-memory
-        DataFrame.
-        """
-        gene = "T1"
-        # Direct path: from full in-memory DataFrame
-        result_direct = self._run_single_trait(gene, trait_df)
-
-        # Lazy path: from parquet via traits_io
-        df_lazy = tio.load_trait_columns(str(parquet_path), [gene], "taxon")
-        result_lazy = self._run_single_trait(gene, df_lazy.astype(int))
-
-        assert result_direct is not None
-        assert result_lazy is not None
-        for key in ("gains", "losses", "count", "gains_flow", "losses_flow"):
-            assert result_direct[key] == pytest.approx(result_lazy[key], rel=1e-6), key
+        genes = ["T1", "T2"]
+        direct = _acr_rows(tree, trait_df, genes)
+        lazy = _acr_rows(tree, tio.load_trait_columns(str(parquet_path), genes, "taxon"), genes)
+        assert set(direct) == set(lazy) == set(genes)
+        for g in genes:
+            for key in ("gains", "losses", "count", "gains_flow", "losses_flow"):
+                assert direct[g][key] == pytest.approx(lazy[g][key], rel=1e-6), key
 
 
 # ---------------------------------------------------------------------------
@@ -424,14 +409,6 @@ PANX_DIR = Path(__file__).parent / "panx"
     reason="panx fixture data not present",
 )
 class TestEndToEnd:
-    @pytest.fixture(autouse=True)
-    def _restore_worker_globals(self):
-        orig_tree = acr_mod._WORKER_TREE
-        orig_ub = acr_mod._WORKER_UPPER_BOUND
-        yield
-        acr_mod._WORKER_TREE = orig_tree
-        acr_mod._WORKER_UPPER_BOUND = orig_ub
-
     @pytest.fixture(scope="class")
     def ecoli_parquet(self, tmp_path_factory) -> Path:
         src = PANX_DIR / "ecoli_accessory.csv"
@@ -466,9 +443,6 @@ class TestEndToEnd:
 
         tree = Tree(str(tree_path), format=1)
         label_internal_nodes(tree)
-        upper_bound = compute_branch_upper_bound(tree)
-        acr_mod._WORKER_TREE = tree
-        acr_mod._WORKER_UPPER_BOUND = upper_bound
 
         # Pick the first available trait; discover index_col from the reformatted file
         index_col, traits = tio.get_trait_metadata(str(out_csv))
@@ -476,13 +450,7 @@ class TestEndToEnd:
 
         def run(parquet_file):
             df = tio.load_trait_columns(str(parquet_file), [gene], index_col)
-            leaves = set(tree.get_leaf_names())
-            df = df.loc[df.index.isin(leaves)]
-            series = df[gene].astype(str)
-            return reconstruct_trait(
-                gene, None, series, upper_bound, "all",
-                int(pd.to_numeric(df[gene], errors="coerce").fillna(0).sum()),
-            )
+            return _acr_rows(tree, df, [gene]).get(gene)
 
         r_csv = run(out_csv)
         r_pq = run(out_pq)

@@ -109,14 +109,12 @@ def main():
     #   gains/losses = Σ max(0, P(child=1) − P(parent=1)) (and the reverse) over branches,
     #   with a P(parent=0)-weighted, IQR-capped branch-length denominator and dist_marginal
     #   as the emergence threshold.
-    # FLOW needs the marginal columns (gains_flow, ...), which run_ancestral_reconstruction.py
-    # writes with --reconstruction all (the default) or MPPA. A JOINT-only reconstruction
-    # cannot drive the simulation; fail clearly instead of with a KeyError.
+    # FLOW needs the marginal columns written by run_ancestral_reconstruction.py; fail clearly
+    # (instead of with a KeyError) on a CSV from another source.
     if 'gains_flow' not in pastml_df.columns:
         raise SystemExit(
-            "SimPhyNI needs a marginal ancestral reconstruction (gains_flow column missing). "
-            "Run the reconstruction with --reconstruction all (default) or MPPA; "
-            "JOINT-only output is not supported.")
+            "SimPhyNI needs the marginal ancestral reconstruction columns (gains_flow missing); "
+            "produce the ACR CSV with run_ancestral_reconstruction.py.")
     pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL', no_threshold=False)
 
     # ----------------------

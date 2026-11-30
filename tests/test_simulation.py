@@ -8,7 +8,6 @@ from unittest.mock import MagicMock, patch
 # Assuming the file provided is named 'simulation_methods.py' inside 'simphyni' package
 from simphyni import sim_bit, simulate_glrates_bit, compres, build_sim_params, build_clade_mask
 from simphyni.Simulation.simulation import unpack_trait_params, multi_word_circular_shift, compute_kde_stats, sum_all_bits, compute_bitwise_cooc, process_batch
-from simphyni.scripts.run_ancestral_reconstruction import build_path_mask, label_internal_nodes
 
 # ==========================================
 # 1. FIXTURES: Complex Data Setup
@@ -436,84 +435,6 @@ def test_compres_smoke_test(simple_tree, trait_params):
     assert "direction" in df_res.columns
     # Check bounds
     assert 0 <= df_res.iloc[0]["p-value"] <= 1
-
-
-# ==========================================
-# 6. PATH MASK: build_path_mask correctness
-# ==========================================
-
-class TestBuildPathMask:
-    """
-    Tests for the path-based upstream presence/absence mask.
-
-    Uses a minimal star tree (root → A, root → B) with hand-crafted
-    marginal probability DataFrames so no PastML run is needed.
-    """
-
-    @pytest.fixture
-    def minimal_tree(self):
-        """Root → A (leaf), Root → B (leaf)."""
-        t = Tree("(A:1.0,B:1.0);")
-        label_internal_nodes(t)
-        return t
-
-    def _mp_df(self, tree, p1_map: dict) -> pd.DataFrame:
-        """Build a marginal_prob_df from a {node_name: p1} dict."""
-        names = [n.name for n in tree.traverse()]
-        p1_vals = [p1_map.get(n, 0.0) for n in names]
-        return pd.DataFrame(
-            {"0": [1 - p for p in p1_vals], "1": p1_vals},
-            index=names,
-        )
-
-    def test_no_upstream_presence_blocks_gains(self, minimal_tree):
-        """Clade with trait never present and no upstream presence → no gains allowed."""
-        # All nodes: P(state=1) = 0 — trait never observed, no upstream context
-        mp = self._mp_df(minimal_tree, {n.name: 0.0 for n in minimal_tree.traverse()})
-        gain_mask, _ = build_path_mask(minimal_tree, {"T": mp}, ["T"])
-        assert not gain_mask[:, 0].any(), \
-            "Gains allowed in fully-absent clade with no upstream presence"
-
-    def test_full_presence_blocks_losses(self, minimal_tree):
-        """Clade with trait always present and no upstream absence → no losses allowed."""
-        # All nodes: P(state=1) = 1 — trait always present, no upstream absence
-        mp = self._mp_df(minimal_tree, {n.name: 1.0 for n in minimal_tree.traverse()})
-        _, loss_mask = build_path_mask(minimal_tree, {"T": mp}, ["T"])
-        assert not loss_mask[:, 0].any(), \
-            "Losses allowed in fully-present clade with no upstream absence"
-
-    def test_first_emergence_allows_gain(self, minimal_tree):
-        """P(parent=0)>0.5 AND P(child=1)>0.5 (first emergence) → gain eligible."""
-        # Root absent (p1=0), leaves present (p1=0.9) — classic first emergence
-        p1_map = {n.name: (0.9 if n.is_leaf() else 0.0) for n in minimal_tree.traverse()}
-        mp = self._mp_df(minimal_tree, p1_map)
-        gain_mask, _ = build_path_mask(minimal_tree, {"T": mp}, ["T"])
-        assert gain_mask[:, 0].any(), "First emergence point not detected as gain-eligible"
-
-    def test_upstream_presence_enables_regain(self):
-        """
-        Re-gain scenario: root present → internal absent → leaf present again.
-        The leaf branch must be gain-eligible because upstream_presence=True
-        (the root had the trait), even though the immediate parent is absent.
-
-        Requires a chain tree (not a star tree) so there is an intermediate node
-        that can go absent between a present ancestor and a present leaf.
-        """
-        chain = Tree("((Leaf:1.0)Internal:1.0)Root;", format=1)
-        label_internal_nodes(chain)
-        # Root present (p1=0.9), Internal absent (p1=0.05), Leaf present again (p1=0.9)
-        p1_map = {"Root": 0.9, "Internal": 0.05, "Leaf": 0.9}
-        mp = self._mp_df(chain, p1_map)
-        gain_mask, _ = build_path_mask(chain, {"T": mp}, ["T"])
-        # The Leaf branch (parent=Internal which is absent, upstream root was present)
-        # should be eligible for a gain
-        assert gain_mask[:, 0].any(), "Re-gain after upstream presence not enabled"
-
-    def test_missing_mp_df_defaults_to_all_eligible(self, minimal_tree):
-        """When mp_df is absent for a trait, all nodes default to fully eligible."""
-        gain_mask, loss_mask = build_path_mask(minimal_tree, {}, ["T"])
-        assert gain_mask[:, 0].all(), "Missing mp_df should default all nodes to gain-eligible"
-        assert loss_mask[:, 0].all(), "Missing mp_df should default all nodes to loss-eligible"
 
 
 # ==========================================
