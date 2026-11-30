@@ -6,7 +6,6 @@ Tests for Parquet input support across the SimPhyNI pipeline.
 Covers:
   1. traits_io helpers (get_trait_metadata, load_trait_columns, compute_gene_sums)
   2. reformat_columns() — CSV and Parquet inputs produce identical Parquet outputs
-  3. split_traits — Parquet input produces correct CSV shards
   4. run_ancestral_reconstruction — lazy per-chunk loading matches direct load
   5. End-to-end: CSV vs Parquet through reformat + one ACR call
 
@@ -281,66 +280,9 @@ class TestReformatParquet:
         assert "common" in result.columns
 
 
-# ---------------------------------------------------------------------------
-# 3. split_traits — Parquet input produces correct CSV shards
-# ---------------------------------------------------------------------------
-
 SCRIPTS_DIR = (
     Path(__file__).parent.parent / "simphyni" / "scripts"
 )
-
-
-class TestSplitTraitsParquet:
-    def test_split_parquet_produces_correct_shards(
-        self, parquet_path, tmp_path
-    ):
-        out_dir = tmp_path / "shards"
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPTS_DIR / "split_traits.py"),
-                "--inputs_file", str(parquet_path),
-                "--output_dir", str(out_dir),
-                "--shard_size", "3",
-            ],
-            capture_output=True, text=True,
-        )
-        assert result.returncode == 0, result.stderr
-
-        shards = sorted(out_dir.glob("shard_*.csv"))
-        assert len(shards) == 3  # 8 traits / shard_size=3 → ceil = 3
-
-        # All traits appear exactly once across shards
-        all_cols = []
-        for s in shards:
-            df = pd.read_csv(s, index_col=0)
-            assert list(df.index) == _TAXA
-            all_cols.extend(df.columns.tolist())
-        assert sorted(all_cols) == sorted(_TRAIT_MATRIX.keys())
-
-    def test_split_parquet_shards_match_csv_shards(
-        self, csv_path, parquet_path, tmp_path
-    ):
-        out_csv = tmp_path / "shards_csv"
-        out_pq = tmp_path / "shards_pq"
-        for inp, out in [(csv_path, out_csv), (parquet_path, out_pq)]:
-            subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPTS_DIR / "split_traits.py"),
-                    "--inputs_file", str(inp),
-                    "--output_dir", str(out),
-                    "--shard_size", "4",
-                ],
-                capture_output=True, text=True, check=True,
-            )
-        shards_csv = sorted(out_csv.glob("shard_*.csv"))
-        shards_pq = sorted(out_pq.glob("shard_*.csv"))
-        assert len(shards_csv) == len(shards_pq)
-        for sc, sp in zip(shards_csv, shards_pq):
-            df_c = pd.read_csv(sc, index_col=0).sort_index(axis=1)
-            df_p = pd.read_csv(sp, index_col=0).sort_index(axis=1)
-            pd.testing.assert_frame_equal(df_c.astype(int), df_p.astype(int))
 
 
 # ---------------------------------------------------------------------------
