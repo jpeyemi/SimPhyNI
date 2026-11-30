@@ -1,15 +1,17 @@
 """
-Fast paths for the anchored candidate (explore/uncertainty).
+Simulation and scoring for the default null model of SimPhyNI 3.
 
 sim_bit_fast       : Numba simulation of the gain/loss process for scalar rates
                      with optional per-branch rate multipliers.  Each branch uses
-                     the exact two-state CTMC transition probabilities (sim_bit
-                     allows at most one change per branch); each 64-trial word
-                     draws its Bernoulli mask by geometric skipping.
+                     the exact two-state CTMC transition probabilities (any number
+                     of changes; the older sim_bit allowed at most one per branch);
+                     each 64-trial word draws its Bernoulli mask by geometric skipping.
 anchored_scores    : vectorised anchored scoring.  Every pair gets the observed
                      first trait against the second trait's replicates and the
-                     reverse; tails are exact counts, refined with the Gaussian
-                     KDE only where the count is small.
+                     reverse, and the larger p is reported.  Tails are exact
+                     Monte-Carlo counts; beyond the most extreme replicate a
+                     generalized Pareto (GPD) tail is fitted (gpd_tail).  The
+                     Gaussian-KDE tail is kept only as a non-default alternative.
 """
 from __future__ import annotations
 

@@ -152,19 +152,18 @@ acr_shard_size = int(config.get('acr_shard_size', 0))
 #   'all' (default) — runs both JOINT and MPPA reconstruction; writes the full
 #              wide-format CSV including gains_flow, gains_markov, gains_entropy,
 #              marginal subsizes, dist_marginal, root_prob, etc.
-#              runSimPhyNI.py detects gains_flow and selects FLOW counting
-#              (the recommended, best-calibrated method per benchmark_reconstruction.py).
+#              runSimPhyNI.py uses FLOW counting from the marginal columns.
 #
 #   'JOINT'    — runs JOINT reconstruction only; writes only the JOINT columns
-#              (gains, losses, gain_subsize, dist, …).  runSimPhyNI.py falls back
-#              to JOINT counting.  Use for legacy-compatible output or to reproduce
-#              pre-marginal pipeline results.
+#              (gains, losses, gain_subsize, dist, …).  NOT usable for the
+#              simulation: runSimPhyNI.py needs the marginal (FLOW) columns and
+#              stops with an error.
 #
 #   'MPPA'     — runs MPPA reconstruction only; writes strictly marginal columns
 #              (gains_flow, gain_subsize_marginal, dist_marginal, root_prob, etc.).
-#              runSimPhyNI.py detects gains_flow and selects FLOW counting.
+#              Enough for runSimPhyNI.py (FLOW counting).
 #
-# Override the default: --config reconstruction=JOINT
+# Override the default: --config reconstruction=MPPA (JOINT cannot drive the simulation)
 reconstruction_mode = config.get('reconstruction', 'all')
 
 # use_pastml: when True, pass --pastml to run_ancestral_reconstruction.py to

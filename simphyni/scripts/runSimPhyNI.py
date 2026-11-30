@@ -106,26 +106,20 @@ def main():
     if 'gene' not in pastml_df.columns and pastml_df.index.name == 'gene':
         pastml_df = pastml_df.reset_index()
 
-    # Counting method selection — intentionally not exposed as a CLI argument.
-    # The preferred method is fixed here based on benchmarking results
-    # (see dev/benchmark_reconstruction.py); users do not need to tune this.
-    #
-    # FLOW + ORIGINAL (pipeline default):
-    #   Soft probability-flow rates: Σ max(0, P(child=1) − P(parent=1))
-    #   with a P(parent=0)-weighted subsize denominator (IQR-filtered) and
-    #   dist_marginal as the emergence threshold gate.
-    #   Requires 'gains_flow' in the CSV, which is written by
-    #   run_ancestral_reconstruction.py when --reconstruction=MPPA or all
-    #   (the Snakefile default).
-    #
-    # JOINT + ORIGINAL (legacy fallback):
-    #   Hard discrete counts from the JOINT ML reconstruction.
-    #   Used automatically when the CSV lacks 'gains_flow' — i.e. ACR was run
-    #   with --reconstruction=JOINT or via the legacy pastml CLI pipeline.
-    # if 'gains_flow' in pastml_df.columns:
-    #     pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL')
-    # else:
-    pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL',no_threshold=False)
+    # Rates come from the marginal reconstruction (FLOW counting), fixed here rather than
+    # exposed as an option:
+    #   gains/losses = Σ max(0, P(child=1) − P(parent=1)) (and the reverse) over branches,
+    #   with a P(parent=0)-weighted, IQR-capped branch-length denominator and dist_marginal
+    #   as the emergence threshold.
+    # FLOW needs the marginal columns (gains_flow, ...), which run_ancestral_reconstruction.py
+    # writes with --reconstruction all (the default) or MPPA. A JOINT-only reconstruction
+    # cannot drive the simulation; fail clearly instead of with a KeyError.
+    if 'gains_flow' not in pastml_df.columns:
+        raise SystemExit(
+            "SimPhyNI needs a marginal ancestral reconstruction (gains_flow column missing). "
+            "Run the reconstruction with --reconstruction all (default) or MPPA; "
+            "JOINT-only output is not supported.")
+    pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL', no_threshold=False)
 
     # ----------------------
     # Simulation Setup

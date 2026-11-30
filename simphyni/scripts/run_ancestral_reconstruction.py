@@ -28,21 +28,19 @@ all (pipeline default — set by Snakefile.py)
       dist_marginal, loss_dist_marginal — soft emergence thresholds
       root_prob                         — P(root state = 1)
 
-    When runSimPhyNI.py receives this CSV it detects gains_flow and selects
-    FLOW counting (the recommended, best-calibrated method).
+    runSimPhyNI.py uses FLOW counting from these marginal columns.
 
 JOINT
     Runs JOINT reconstruction only.  Writes the standard JOINT columns
     (gains, losses, gain_subsize, loss_subsize, dist, loss_dist, root_state).
-    runSimPhyNI.py detects the absence of gains_flow and falls back to JOINT
-    counting.  Use this to reproduce pre-marginal pipeline results or for
-    faster runs where marginal calibration is not needed.
+    These columns are NOT enough for runSimPhyNI.py, which needs the marginal
+    columns (FLOW counting) and exits with an error on JOINT-only input. Use this
+    mode only for inspecting the joint reconstruction itself.
 
 MPPA
     Runs MPPA reconstruction only.  Writes strictly marginal columns
     (gains_flow, losses_flow, gain_subsize_marginal, dist_marginal, root_prob,
-    and related variants).  runSimPhyNI.py detects gains_flow and selects
-    FLOW counting.
+    and related variants).  Sufficient for runSimPhyNI.py (FLOW counting).
 
 Short output (--short flag)
 --------------------------
@@ -67,11 +65,8 @@ Default (no flag)   : fast_binary_acr Numba engine
 
 Counting methods (selected downstream in runSimPhyNI.py / simulation.py)
 -------------------------------------------------------------------------
-The ACR CSV is produced once.  runSimPhyNI.py selects a counting method
-automatically based on which columns are present:
-
-  CSV produced with --reconstruction all or MPPA  →  FLOW counting (default)
-  CSV produced with --reconstruction JOINT        →  JOINT counting (fallback)
+The pipeline always uses FLOW counting (runSimPhyNI.py), which needs a CSV produced
+with --reconstruction all (default) or MPPA; a JOINT-only CSV is rejected.
 
 For development / benchmarking, all counting × subsize × masking combinations
 (JOINT/FLOW/MARKOV/ENTROPY × ORIGINAL/NO_FILTER/THRESH × DIST/NONE/PATH) are

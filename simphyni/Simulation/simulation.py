@@ -2,78 +2,48 @@
 simulation.py — SimPhyNI trait co-evolution simulation engine
 =============================================================
 
-Pipeline overview
------------------
-1. **Ancestral reconstruction** (``run_ancestral_reconstruction.py``)
-   Runs PastML JOINT and/or MPPA reconstruction for each trait, then counts
-   gains, losses, subsizes, emergence thresholds, and marginal probabilities.
-   Outputs a CSV with both legacy JOINT columns and (optionally) marginal columns.
+Pipeline overview (SimPhyNI 3, ``simphyni run`` defaults)
+---------------------------------------------------------
+1. **Ancestral reconstruction** (``scripts/run_ancestral_reconstruction.py``)
+   The fast Numba F81 engine (``scripts/fast_binary_acr.py``) fits each trait by
+   maximum likelihood and runs both the joint and the marginal reconstruction
+   (``--reconstruction all``).  PastML is used only with ``use_pastml=True``.
 
 2. **Parameter normalisation** (``build_sim_params()``)
-   Selects the appropriate counting and subsize columns from the ACR CSV and
-   renames them to the canonical base names used by ``sim_bit()``.
-   Call signature::
+   Selects counting and subsize columns from the ACR CSV and renames them to the
+   canonical names (gains, losses, gain_subsize, loss_subsize, dist, loss_dist,
+   root_state).  The pipeline always uses::
 
        trait_params = build_sim_params(df, counting='FLOW', subsize='ORIGINAL')
 
-3. **Bit-packed simulation** (``sim_bit()``)
-   Simulates gain/loss events along every branch of the tree using Poisson
-   sampling, packing 64 independent trials into a single uint64 per node × trait.
+   i.e. rates from the **marginal** reconstruction (see Counting methods).
 
-4. **Result compilation** (``compres()`` via ``simulate_glrates_bit()``)
-   Computes KDE-based p-values for each observed pair against its simulated
-   null distribution and applies multiple-testing correction.
+3. **Simulation and scoring** (``TreeSimulator.run_simulation``)
+   The default null (``--null default``) simulates each trait with
+   ``fastsim.sim_bit_fast`` (exact two-state transitions on every branch, 512
+   replicates per trait) and scores pairs with the anchored, GSC-weighted test in
+   ``fastsim``: exact Monte-Carlo tails with a generalized Pareto tail beyond the
+   most extreme replicate, and pairs with p < 0.01 re-tested with 32,768 fresh
+   replicates.  ``sim_bit`` / ``simulate_glrates_bit`` / ``compres`` in this module
+   (at most one change per branch, KDE p-values) are the 2.x engine, used only by
+   ``--null legacy``.
 
-Counting methods
-----------------
-The active counting method is determined automatically by ``runSimPhyNI.py``
-based on the columns present in the ACR CSV:
+Counting methods (``build_sim_params(df, counting, subsize)``)
+------------------------------------------------------------
+FLOW (used by the pipeline)
+    Soft probability-flow rates from the marginal reconstruction:
+    Σ max(0, P(child=1) − P(parent=1)) over all branches (losses likewise), with a
+    P(parent=0)-weighted, IQR-capped branch-length denominator and dist_marginal as
+    the emergence threshold.  Needs the marginal columns written by
+    ``--reconstruction all`` or ``MPPA``; ``runSimPhyNI.py`` rejects a JOINT-only CSV.
 
-  ACR run with ``--uncertainty marginal`` (Snakefile default)
-      → writes ``gains_flow`` + all marginal columns
-      → ``runSimPhyNI.py`` selects **FLOW** counting
+JOINT, MARKOV, ENTROPY (development only; not selectable from the CLI)
+    JOINT: discrete gain/loss counts from the joint reconstruction.
+    MARKOV: Σ P(parent=0) × P(child=1) × branch_length.
+    ENTROPY: FLOW weighted by parent certainty (1 − H(parent)).
 
-  ACR run with ``--uncertainty threshold`` (legacy)
-      → writes only JOINT columns; ``gains_flow`` absent
-      → ``runSimPhyNI.py`` falls back to **JOINT** counting
-
-All four methods are available via ``build_sim_params(df, counting, subsize)``:
-
-FLOW (pipeline default)
-    Soft probability-flow rates: Σ max(0, P(child=1) − P(parent=1)) over
-    all branches.  Active when ACR was run with ``--uncertainty marginal``
-    (the Snakefile default).  Best-calibrated per ``dev/benchmark_reconstruction.py``.
-    Source columns: ``gains_flow``, ``losses_flow``, marginal subsize and dist variants.
-
-JOINT (legacy fallback)
-    Discrete gain/loss events counted from the JOINT ML ancestral state
-    reconstruction.  Active when ACR was run with ``--uncertainty threshold``
-    or via the legacy pastml CLI pipeline.
-    Source columns: ``gains``, ``losses``, ``gain_subsize``, ``loss_subsize``,
-    ``dist``, ``loss_dist``.
-
-MARKOV
-    Branch-length-weighted Markov transition rates:
-    Σ P(parent=0) × P(child=1) × branch_length.
-    Uses the same marginal subsize/distance columns as FLOW.
-
-ENTROPY
-    FLOW rates weighted by parent certainty (1 − H(parent)).
-    Uses entropy-specific subsize columns.
-
-Subsize variants (``subsize`` parameter)
------------------------------------------
-ORIGINAL  — P-weighted subsize with IQR outlier filtering (pipeline default)
-NO_FILTER — P-weighted subsize without outlier cap
-THRESH    — Only branches downstream of the first emergence event
-
-Development / benchmarking
---------------------------
-All 36 counting × subsize × masking combinations are explored in
-``dev/benchmark_reconstruction.py`` using ``_build_method_specs()`` +
-``build_all_method_dfs()``.  The ACR CSV is produced once with
-``uncertainty='marginal'``; all method variants are derived from it by column
-selection via ``build_sim_params()`` — no re-running ACR per combination.
+Subsize variants (``subsize``): ORIGINAL (P-weighted, IQR-capped; used by the
+pipeline), NO_FILTER (no cap), THRESH (only branches below the first emergence).
 """
 
 from typing import List, Tuple, Set, Dict
