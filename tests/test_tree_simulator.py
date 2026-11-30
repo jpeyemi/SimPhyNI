@@ -73,7 +73,7 @@ def test_get_pair_data_vars_targets_identical(basic_simulator):
     vars_df = basic_simulator.obsdf[['G1', 'G2']]
     targets_df = basic_simulator.obsdf[['G1', 'G2']]
     
-    pairs, stats = basic_simulator._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=False)
+    pairs = basic_simulator._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=False)
     
     # Convert to set of tuples for easy checking
     pair_set = set(tuple(p) for p in pairs)
@@ -95,7 +95,7 @@ def test_get_pair_data_vars_targets_distinct(basic_simulator):
     vars_df = basic_simulator.obsdf[['G1']]
     targets_df = basic_simulator.obsdf[['G3', 'G4']]
     
-    pairs, stats = basic_simulator._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=False)
+    pairs = basic_simulator._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=False)
     
     pair_set = set(tuple(p) for p in pairs)
     
@@ -119,7 +119,7 @@ def test_get_pair_data_vars_targets_overlap(basic_simulator):
     vars_df = basic_simulator.obsdf[['G1', 'G2']]
     targets_df = basic_simulator.obsdf[['G2', 'G3']]
     
-    pairs, stats = basic_simulator._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=False)
+    pairs = basic_simulator._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=False)
     
     pair_set = set(tuple(p) for p in pairs)
     
@@ -129,46 +129,45 @@ def test_get_pair_data_vars_targets_overlap(basic_simulator):
     assert ('G2', 'G3') in pair_set
     assert ('G2', 'G2') not in pair_set
 
-# Removed in version 1.0.2, may reimplement in future versions
-# def test_get_pair_data_prefiltering():
-#     """
-#     Test Fisher's Exact Test Prefiltering.
-#     We create a dataset where Pair A-B is perfectly correlated (Significant),
-#     and Pair A-C is random/uncorrelated (Not Significant).
-#     """
-#     # Create distinct data for this test
-#     # 8 samples
-#     # A: 1 1 1 1 0 0 0 0
-#     # B: 1 1 1 1 0 0 0 0 (Matches A -> Significant)
-#     # C: 1 0 1 0 1 0 1 0 (Random noise vs A -> Not significant)
+def test_get_pair_data_prefiltering():
+    """
+    Test Fisher's Exact Test Prefiltering.
+    We create a dataset where Pair A-B is perfectly correlated (Significant),
+    and Pair A-C is random/uncorrelated (Not Significant).
+    """
+    # Create distinct data for this test
+    # 8 samples
+    # A: 1 1 1 1 0 0 0 0
+    # B: 1 1 1 1 0 0 0 0 (Matches A -> Significant)
+    # C: 1 0 1 0 1 0 1 0 (Random noise vs A -> Not significant)
     
-#     obs = pd.DataFrame({
-#         'A': [1,1,1,1,0,0,0,0],
-#         'B': [1,1,1,1,0,0,0,0],
-#         'C': [1,0,1,0,1,0,1,0]
-#     }, index=[str(i) for i in range(8)])
-#     print(obs)
-#     # Dummy tree/pastml
-#     tree = "(" + ",".join([f"{i}:1" for i in range(8)]) + ");"
-#     pml = pd.DataFrame({'gene':['A','B','C'], 'gains':[0]*3, 'losses':[0]*3, 'dist':[0]*3, 'loss_dist':[0]*3})
+    obs = pd.DataFrame({
+        'A': [1,1,1,1,0,0,0,0],
+        'B': [1,1,1,1,0,0,0,0],
+        'C': [1,0,1,0,1,0,1,0]
+    }, index=[str(i) for i in range(8)])
+    # Dummy tree/pastml
+    tree = "(" + ",".join([f"{i}:1" for i in range(8)]) + ");"
+    pml = pd.DataFrame({'gene':['A','B','C'], 'gains':[0]*3, 'losses':[0]*3, 'dist':[0]*3, 'loss_dist':[0]*3,
+                        'gain_subsize':[1]*3, 'loss_subsize':[1]*3, 'root_state':[0]*3})
     
-#     sim = TreeSimulator(tree, pml, obs)
-#     sim.initialize_simulation_parameters(pre_filter=True)
+    sim = TreeSimulator(tree, pml, obs)
+    sim.initialize_simulation_parameters(pre_filter=True)
     
-#     # We want to test A vs [B, C]
-#     vars_df = sim.obsdf[['A']]
-#     targets_df = sim.obsdf[['B', 'C']]
+    # We want to test A vs [B, C]
+    vars_df = sim.obsdf[['A']]
+    targets_df = sim.obsdf[['B', 'C']]
     
-#     # Run get_pair_data with pre-filter enabled
-#     pairs, stats = sim._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=True)
+    # Run get_pair_data with pre-filter enabled
+    pairs = sim._get_pair_data(vars_df, targets_df, prevalence_threshold=0, pre_filter=True)
     
-#     pair_set = set(tuple(p) for p in pairs)
+    pair_set = set(tuple(p) for p in pairs)
     
-#     # A-B should exist
-#     assert ('A', 'B') in pair_set, "Significant pair (A,B) was filtered out erroneously"
+    # A-B should exist
+    assert ('A', 'B') in pair_set, "Significant pair (A,B) was filtered out erroneously"
     
-#     # A-C should NOT exist (Fisher p-value should be high ~1.0)
-#     assert ('A', 'C') not in pair_set, "Non-significant pair (A,C) failed to be filtered out"
+    # A-C should NOT exist (Fisher p-value should be high ~1.0)
+    assert ('A', 'C') not in pair_set, "Non-significant pair (A,C) failed to be filtered out"
 
 
 # ==========================================

@@ -403,12 +403,12 @@ class TestFullPipelineNA:
         if len(sim.pairs) == 0:
             pytest.skip("No pairs generated (all filtered)")
 
-        # Find Corr1-Corr2 pair
-        for i, (t1, t2) in enumerate(sim.pairs):
-            if set([t1, t2]) == {'Corr1', 'Corr2'}:
-                obs_stat = sim.obspairs[i]
-                assert obs_stat > 0, "Correlated pair should have positive observed statistic"
-                break
+        sim.run_simulation(seed=0, refine_p=0)
+        res = sim.result
+        row = res[res[['T1', 'T2']].apply(set, axis=1) == {'Corr1', 'Corr2'}]
+        assert len(row) == 1
+        assert row['obs_stat'].iloc[0] > 0, "Correlated pair should have positive observed statistic"
+        assert row['direction'].iloc[0] == 1
 
     def test_obsdf_modified_preserves_nan(self, tree_8tip):
         """After _collapse_tree_tips, NaN values should still be present."""
@@ -498,7 +498,8 @@ class TestNAEdgeCases:
         # Pipeline should handle this without error
         if len(sim.pairs) > 0:
             # Observed statistic should be computed over 4 jointly-valid tips only
-            assert np.all(np.isfinite(sim.obspairs))
+            sim.run_simulation(seed=0, refine_p=0)
+            assert np.all(np.isfinite(sim.result['obs_stat']))
 
     def test_all_na_data_no_pairs(self, tree_8tip):
         """Completely NA dataset produces 0 pairs."""

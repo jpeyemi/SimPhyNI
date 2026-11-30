@@ -5,10 +5,9 @@ import numpy as np
 import pandas as pd
 from ete3 import Tree, TreeNode
 import statsmodels.stats.multitest as sm
-from typing import Literal, Tuple
+from typing import Literal
 from scipy.special import loggamma
 
-from .pair_statistics import pair_statistics
 from .simulation import flag_uncalibratable_traits, iqr_branch_cap
 
 # traits_io lives in simphyni/scripts/ — add to path for bare import
@@ -106,10 +105,8 @@ class TreeSimulator:
 
     def initialize_simulation_parameters(self, prevalence_threshold = 0.00, collapse_threshold = 0.000, run_traits = 0, vars = None, targets = None, pre_filter = True):
         """
-        Initializes simulation parameters from pastml file and sets the pair_statistic method for run
-        Must be run before each simulation
-
-        :param pair_statistic: a fucniton that takes two lists of elements and outputs an interpretable score (float)
+        Load the tree and observed traits, and enumerate the pairs to test.
+        Must be run before each simulation.
         """
         if not self.tree:
             self.tree = Tree(self.treefile, 1)
@@ -128,8 +125,6 @@ class TreeSimulator:
                 if not node.is_leaf():
                     name = f"internal_{idx}"
                     node.name = name
-
-        self.pair_statistic = pair_statistics._log_odds_ratio_statistic
 
         # If obs was deferred, load now — filtered to tree leaves only
         if getattr(self, '_obs_lazy', False) and self.obsdf is None:
@@ -151,7 +146,7 @@ class TreeSimulator:
         self.set_pairs(vars,targets, prevalence_threshold=prevalence_threshold, pre_filter = pre_filter)
 
     def set_pairs(self, vars, targets, prevalence_threshold: float = 0.00, batch_size = 1000, pre_filter = True):
-        self.pairs, self.obspairs = self._get_pair_data(self.obsdf_modified[vars],self.obsdf_modified[targets], prevalence_threshold=prevalence_threshold,batch_size=batch_size,pre_filter = pre_filter)
+        self.pairs = self._get_pair_data(self.obsdf_modified[vars],self.obsdf_modified[targets], prevalence_threshold=prevalence_threshold,batch_size=batch_size,pre_filter = pre_filter)
 
 
     def _collapse_tree_tips(self, threshold):
@@ -218,14 +213,13 @@ class TreeSimulator:
         n_shared = len(set(vars) & set(targets))
         return len(vars) * len(targets) - n_shared - n_shared * (n_shared - 1) // 2
 
-    def _get_pair_data(self, vars: pd.DataFrame, targets: pd.DataFrame, prevalence_threshold: float = 0.00, batch_size = 1000, pre_filter = False) -> Tuple[np.ndarray, np.ndarray]:
+    def _get_pair_data(self, vars: pd.DataFrame, targets: pd.DataFrame, prevalence_threshold: float = 0.00, batch_size = 1000, pre_filter = False) -> np.ndarray:
         """
-        Returns a list of trait pairs and a NumPy array of their test statistic results 
-        for all traits with prevalence above a given threshold.
+        Unordered pairs (var, target), var != target, of traits with prevalence above a
+        given threshold (and, with pre_filter, Fisher p < 0.05).  Also sets total_tests.
 
         :param prevalence_threshold: Minimum prevalence for traits to be included [0,1]
-        :param single_trait: True if only pairs including the first trait are wanted
-        :returns: NumPy array of pairs, NumPy array of pair statistics
+        :returns: (n_pairs, 2) NumPy array of trait names
         """
 
         # Filter by prevalence
@@ -241,7 +235,7 @@ class TreeSimulator:
         valid_targets = target_cols[valid_targets_mask]
 
         if valid_vars.size == 0 or valid_targets.size == 0:
-            return np.array([]), np.array([])
+            return np.array([])
 
         def fisher_significant_pairs(vars: pd.DataFrame, targets: pd.DataFrame, valid_vars, valid_targets, pval_threshold: float = 0.05):
             X_raw = vars.to_numpy()
@@ -301,23 +295,8 @@ class TreeSimulator:
         self.total_tests = self.count_unique_pairs(valid_vars, valid_targets)
 
         if len(pairs) == 0:
-            return np.array([]), np.array([])
-
-        all_stats = []
-        # Process pairs in batches
-        for i in range(0, len(pairs), batch_size):
-            batch_pairs = pairs[i:i + batch_size]
-            pair_vars = vars.loc[:,batch_pairs[:, 0]].to_numpy()
-            pair_targets = targets.loc[:,batch_pairs[:, 1]].to_numpy()
-            
-            # Compute statistics for the current batch
-            batch_stats = self.pair_statistic(pair_vars, pair_targets)
-            all_stats.append(batch_stats)
-
-        # Concatenate all batch statistics
-        stats = np.concatenate(all_stats, axis=0)
-
-        return pairs, stats
+            return np.array([])
+        return pairs
 
     def run_simulation(self, cores=-1, include_flagged=True, seed=None, trials=512,
                        refine_p=0.01, refine_max_pairs=5000, refine_n=32768, composite=False):
@@ -371,7 +350,6 @@ class TreeSimulator:
                 np.isin(self.pairs[:, 1], list(pastml_traits))
             )
             self.pairs    = self.pairs[valid_mask]
-            self.obspairs = self.obspairs[valid_mask]
             traits_to_simulate = np.unique(self.pairs.flatten())
 
         if len(traits_to_simulate) == 0:
@@ -406,7 +384,6 @@ class TreeSimulator:
                     ~np.isin(self.pairs[:, 1], list(flagged_genes))
                 )
                 self.pairs         = self.pairs[keep_pairs]
-                self.obspairs      = self.obspairs[keep_pairs]
                 traits_to_simulate = np.unique(self.pairs.flatten())
                 traits_to_simulate_pastml = self.pastml.loc[traits_to_simulate]
             else:
