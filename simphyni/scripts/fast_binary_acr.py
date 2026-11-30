@@ -907,10 +907,3 @@ def marginal_probs_df(result: FastACRResult, trait_idx: int) -> pd.DataFrame:
     )
 
 
-def joint_states_series(result: FastACRResult, trait_idx: int) -> pd.Series:
-    """Return JOINT states as a Series indexed by node name."""
-    return pd.Series(
-        result.joint_states[trait_idx],
-        index=result.ta.node_names,
-        name=result.trait_names[trait_idx],
-    )

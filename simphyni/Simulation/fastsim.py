@@ -155,15 +155,6 @@ def _lor(a, s1, s2, W, eps=1.0):
     return np.log(((a + eps) * (W - s1 - s2 + a + eps)) / ((s1 - a + eps) * (s2 - a + eps)))
 
 
-def _kde_tails(null, stat):
-    """Row-wise Gaussian-KDE tails (Silverman bandwidth). null (E, N), stat (E,)."""
-    N = null.shape[1]
-    h = (N * 3.0 / 4.0) ** (-0.2) * null.std(axis=1, ddof=1)
-    h = np.maximum(h, 1e-6)
-    z = (stat[:, None] - null) / h[:, None]
-    return ndtr(z).mean(axis=1), ndtr(-z).mean(axis=1)
-
-
 @njit(parallel=True, cache=True, fastmath=True)
 def _tail_kernel(co, so_a, sr_b, stat, W, eps):
     """Per entry: counts of null LOR <= / >= stat, and the null mean and variance.

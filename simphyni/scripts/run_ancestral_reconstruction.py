@@ -135,52 +135,6 @@ def _worker_init(tree_newick: str, upper_bound: float) -> None:
 # Helpers
 # ---------------------------------------------------------------------------
 
-def prefiltering(obs: pd.DataFrame, run_traits: int = 0) -> np.ndarray:
-    """Return trait names that are significant in at least one pairwise Fisher test."""
-    valid_obs = np.array(obs.columns)
-
-    def fisher_significant_pairs(vars_df, targets_df, valid_vars, valid_targets, pval_threshold=0.05):
-        X = vars_df.to_numpy().astype(bool)
-        Y = targets_df.to_numpy().astype(bool)
-        n = X.shape[0]
-
-        a = X.T @ Y
-        sX = X.sum(axis=0)
-        sY = Y.sum(axis=0)
-        b = sX[:, None] - a
-        c = sY[None, :] - a
-        d = n - (a + b + c)
-
-        row1 = a + b
-        row2 = c + d
-        col1 = a + c
-        n_all = n
-
-        def logC(n_, k_):
-            return loggamma(n_ + 1) - loggamma(k_ + 1) - loggamma(n_ - k_ + 1)
-
-        logp_obs = logC(row1, a) + logC(row2, col1 - a) - logC(n_all, col1)
-        p_obs = np.exp(logp_obs)
-        p_two = np.minimum(1.0, 2 * p_obs)
-        p_two[np.isnan(p_two)] = 1.0
-
-        sig_mask = p_two < pval_threshold
-        i_idx, j_idx = np.where(sig_mask)
-        sig_pairs = np.column_stack((valid_vars[i_idx], valid_targets[j_idx]))
-        return sig_pairs
-
-    if run_traits == 0:
-        pairs = fisher_significant_pairs(obs, obs, valid_obs, valid_obs)
-    else:
-        pairs = fisher_significant_pairs(
-            obs[valid_obs[:run_traits]],
-            obs[valid_obs[run_traits:]],
-            valid_obs[:run_traits],
-            valid_obs[run_traits:],
-        )
-    return np.unique(pairs.flatten())
-
-
 def label_internal_nodes(tree: Tree) -> Tree:
     """Assign unique names to any unnamed internal nodes (in-place)."""
     counter = 0
