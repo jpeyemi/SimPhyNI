@@ -141,7 +141,9 @@ SimPhyNI and other methods on every release.
 - `--composite`: an optional, more conservative null for pairs of traits confined to the same lineages.
   It is not needed for genome-wide analyses ([guide §7.4](docs/USER_GUIDE.md#74-lineage-confined-traits-and-co_confined)).
 - `--trials` (default 512): replicates per trait.
-- `--null legacy`: the SimPhyNI ≤ 2.0 null, for reproducing earlier results.
+
+To reproduce results from SimPhyNI 2.x, install that version (`pip install simphyni==2.0.0`); its null
+model is not part of 3.0.
 
 **Reading results.** Select pairs with `pval_bh < 0.05` and order them by `effect_shrunk`. Use `pval_by`
 for small analyses built mostly from lineage-confined traits. See the

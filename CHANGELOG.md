@@ -1,5 +1,43 @@
 # Changelog
 
+## 3.0.0rc2 (release candidate for 3.0.0)
+
+The code is trimmed to the 3.0 default pipeline. Results are unchanged: the regression test
+(`tests/test_golden.py`) reproduces the 3.0.0rc1 output tables and ancestral-reconstruction columns
+exactly. Removed code remains in the git history (tag v3.0.0rc1).
+
+### Removed (breaking)
+
+- **2.x null model.** `--null legacy` and its options (`--condition`, `--oversample`, `--emergence`,
+  `--eligibility`). In Python: `sim_bit`, `simulate_glrates_bit`, `compres`, `build_clade_mask` and the
+  KDE, conditioning and phylogroup helpers. To reproduce 2.x results, install SimPhyNI 2.x.
+- **Experimental null variants.** `--lineage`, `--null anchored`, `--gate-p`, `--combine`,
+  `--branch-cap`, and the hidden-accessibility models (`Simulation/hidden.py`,
+  `Simulation/uncertainty.py`). `run_simulation()` now takes `trials`, `refine_p`,
+  `refine_max_pairs`, `refine_n` and `composite`.
+- **PastML engine.** `--config use_pastml=True`, the PastML CLI rules and scripts, sharded
+  reconstruction, and `--config reconstruction=JOINT|MPPA`. The reconstruction always uses the fast
+  engine and computes both the joint and the marginal reconstruction.
+- **ACR output.** The reconstruction CSV has only the 12 columns the pipeline reads (`gene`, `count`,
+  `gains`, `losses`, `root_state`, `gains_flow`, `losses_flow`, `gain_subsize_marginal`,
+  `loss_subsize_marginal`, `dist_marginal`, `loss_dist_marginal`, `root_prob`).
+  `build_sim_params()` supports only FLOW counting with the default denominators.
+- **Pair statistics.** `TreeSimulator.obspairs` and the alternative statistics in `pair_statistics`
+  (only the log odds ratio remains).
+
+### Fixed
+
+- **Cluster profile.** `cluster_profile/config.yaml` names the current rules.
+- **`--use-conda`.** `envs/simphyni.yaml` holds only dependencies, and each rule runs the installed
+  SimPhyNI, so `--use-conda` runs the same version as the CLI.
+- **Snakemake options.** Options passed after `--` (`simphyni run ... -- --use-conda`) reach Snakemake.
+- **Duplicate column.** The reconstruction CSV no longer has a duplicate `gene` column.
+
+### Dependencies
+
+- Removed: pastml, itolapi, biopython, pydantic, jinja2, joblib, seaborn and scikit-learn.
+- Added: `six`, which ete3 needs but does not declare.
+
 ## 3.0.0rc1 (release candidate for 3.0.0)
 
 Major release: the default null model, the result files and parts of the CLI changed, so results and
@@ -84,4 +122,4 @@ downstream scripts written for 2.x need updating. The full documentation is in
   lineage-confined genes).
 - **Ranking:** use `effect_shrunk` instead of `effect size`.
 - **Raw p-values** (`pval_naive`) are in `simphyni_results_long`.
-- **Reproducing 2.x results:** use `--null legacy`.
+- **Reproducing 2.x results:** install SimPhyNI 2.x (`--null legacy` was removed in 3.0.0rc2).

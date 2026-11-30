@@ -26,7 +26,7 @@ every release.
 - [9. Python API](#9-python-api)
 - [10. How the method works](#10-how-the-method-works)
 - [11. Computational resources](#11-computational-resources)
-- [12. Advanced options](#12-advanced-options)
+- [12. Options removed in 3.0](#12-options-removed-in-30)
 - [13. Reporting and citing](#13-reporting-and-citing)
 - [14. Troubleshooting and FAQ](#14-troubleshooting-and-faq)
 
@@ -184,7 +184,6 @@ Results go to `<outdir>/<sample>/`. Set `--seed` for reproducible results; resul
 
 | option | default | description |
 |---|---|---|
-| `--null` | `default` | `default` = the current null model (section 10); `legacy` = the SimPhyNI ≤ 2.0 null |
 | `--refine-p` | 0.01 | pairs with p below this are re-tested with `--refine-n` fresh replicates (0 disables) |
 | `--refine-max-pairs` | 5000 | at most this many pairs (the smallest p) are re-tested per run |
 | `--refine-n` | 32768 | replicates per trait in the re-test |
@@ -411,10 +410,10 @@ from simphyni import TreeSimulator
 from simphyni.Simulation.simulation import build_sim_params
 import pandas as pd
 
-params = build_sim_params(pd.read_csv("acr.csv"), counting="FLOW", subsize="ORIGINAL")
+params = build_sim_params(pd.read_csv("acr.csv"))          # rates from the marginal reconstruction
 sim = TreeSimulator(tree="tree.nwk", pastmlfile=params, obsdatafile="traits.csv")
 sim.initialize_simulation_parameters(pre_filter=False)   # run_traits=k: first k traits vs all
-sim.run_simulation(cores=8, seed=1)                       # default null
+sim.run_simulation(seed=1)                                # options as on the command line
 long, compact, traits = sim.build_outputs()               # DataFrames (section 5)
 sim.write_outputs("out/")                                 # writes the three tables
 
@@ -476,21 +475,24 @@ For performance comparisons with other tools, and how they change across release
 - **Other settings:**
   - `--composite` adds a second null for candidate pairs and can increase run time severalfold on
     large runs.
-  - The legacy null (`--null legacy`) is much slower than the default at large scale.
 
 ---
 
-## 12. Advanced options
+## 12. Options removed in 3.0
 
-These options are accepted by `simphyni run` but hidden from `--help`. They exist to reproduce earlier
-analyses and for method development; most users should not need them.
+SimPhyNI 3.0 contains only the null model described in section 10. These 2.x and development options
+were removed in 3.0.0rc2, and `simphyni run` now rejects them:
 
-| option | purpose |
+| removed option | what it did |
 |---|---|
-| `--null legacy` with `--condition prevalence\|footprint\|none`, `--oversample K`, `--emergence`, `--eligibility` | the SimPhyNI ≤ 2.0 null (unweighted statistic, KDE tails). Use only to reproduce results from earlier versions; its tail probabilities are less reliable at strict, genome-wide thresholds. |
-| `--lineage soft_auto\|soft\|mrca` | per-trait lineage restriction in the null. Not recommended: when confinement reflects real restriction it can create false positives. |
-| `--branch-cap none` | simulate on uncapped branch lengths |
+| `--null legacy` with `--condition`, `--oversample`, `--emergence`, `--eligibility` | the SimPhyNI ≤ 2.0 null (unweighted statistic, KDE tails) |
+| `--lineage soft_auto\|soft\|mrca` | per-trait lineage restriction in the null; it could create false positives when confinement reflected real restriction |
+| `--branch-cap none` | simulation on uncapped branch lengths |
 | `--combine mean`, `--null anchored`, `--gate-p` | experimental variants of the anchored test |
+| `--config use_pastml=True`, `--config reconstruction=JOINT\|MPPA` | the PastML reconstruction engine and partial reconstructions |
+
+To reproduce results from an earlier version, install that version (e.g. `pip install simphyni==2.0.0`).
+The removed code is kept in the git history.
 
 ---
 

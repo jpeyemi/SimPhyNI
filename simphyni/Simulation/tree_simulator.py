@@ -50,7 +50,7 @@ class TreeSimulator:
 
         # Handle observed data
         if isinstance(self.obsdatafile, pd.DataFrame):
-            # DataFrame passed directly — use as-is (backward compat / tests)
+            # DataFrame passed directly — use as-is
             self.obsdf = self.obsdatafile.copy()
             self._obs_lazy = False
             self._binarize_obs()
@@ -333,7 +333,7 @@ class TreeSimulator:
     def _simulate_and_evaluate(self, alpha=0.05, include_flagged=True, seed=None):
         traits_to_simulate = np.unique(self.pairs.flatten())
 
-        # PastML skips constant traits (< 2 unique states), so they are absent
+        # The reconstruction skips constant traits (< 2 unique states), so they are absent
         # from self.pastml. Drop any pairs where either trait is missing so that
         # those pairs fall into the p=1 bucket in _multiple_test_correction.
         pastml_traits = set(self.pastml.index)
@@ -342,7 +342,7 @@ class TreeSimulator:
             import warnings
             preview = missing[:5]
             warnings.warn(
-                f"{len(missing)} trait(s) absent from PastML output (likely constant) "
+                f"{len(missing)} trait(s) absent from the ancestral reconstruction (likely constant) "
                 f"and will be skipped: {preview}{'...' if len(missing) > 5 else ''}"
             )
             valid_mask = (

@@ -12,7 +12,7 @@ def main():
     # Argument Parsing
     # ----------------------
     parser = argparse.ArgumentParser(description="Run the SimPhyNI simulation and association test.")
-    parser.add_argument("-p", "--pastml", required=True, help="Path to PastML output CSV")
+    parser.add_argument("-p", "--pastml", required=True, help="Ancestral reconstruction CSV (run_ancestral_reconstruction.py)")
     parser.add_argument("-s", "--systems", required=True, help="Path to input traits CSV")
     parser.add_argument("-t", "--tree", required=True, help="Path to rooted Newick tree")
     parser.add_argument("-o", "--outdir", required=True, help="Output path to save the Sim object")
