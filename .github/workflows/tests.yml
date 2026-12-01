@@ -1,8 +1,9 @@
 name: tests
 
 on:
+  # release branches are tested through their pull request; listing them here too ran every job twice
   push:
-    branches: [master, dev, "release/**"]
+    branches: [master, dev]
   pull_request:
 
 jobs:
