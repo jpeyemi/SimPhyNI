@@ -137,6 +137,21 @@ def run_simphyni(args):
     # keeps the separator in the REMAINDER list, and Snakemake would reject it
     if args.snakemake_args and args.snakemake_args[0] == "--":
         args.snakemake_args = args.snakemake_args[1:]
+    # Snakemake keeps only the last --config, and the CLI passes its own below: move the user's
+    # --config/-C KEY=VALUE entries after the CLI's so they are kept and take precedence
+    passthrough, user_config, i = [], [], 0
+    sm = list(args.snakemake_args)
+    while i < len(sm):
+        if sm[i] in ("--config", "-C"):
+            i += 1
+            while i < len(sm) and not sm[i].startswith("-"):
+                user_config.append(sm[i]); i += 1
+        elif sm[i].startswith("--config="):
+            user_config.append(sm[i].split("=", 1)[1]); i += 1
+        else:
+            passthrough.append(sm[i]); i += 1
+    args.snakemake_args = passthrough
+    config_args += user_config
     if not any(str(a).startswith("--scheduler") for a in args.snakemake_args):
         extra_args += ["--scheduler", "greedy"]
 

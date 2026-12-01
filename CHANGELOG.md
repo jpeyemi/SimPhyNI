@@ -31,6 +31,9 @@ exactly. Removed code remains in the git history (tag v3.0.0rc1).
 - **`--use-conda`.** `envs/simphyni.yaml` holds only dependencies, and each rule runs the installed
   SimPhyNI, so `--use-conda` runs the same version as the CLI.
 - **Snakemake options.** Options passed after `--` (`simphyni run ... -- --use-conda`) reach Snakemake.
+- **`--config` passthrough.** `simphyni run ... -- --config KEY=VALUE` (e.g. `acr_mode=empirical`) was
+  silently ignored, because Snakemake keeps only the last `--config` and the CLI passes its own. User
+  entries are now merged into the CLI's and take precedence.
 - **Duplicate column.** The reconstruction CSV no longer has a duplicate `gene` column.
 
 ### Dependencies

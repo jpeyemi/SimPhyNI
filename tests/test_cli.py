@@ -274,3 +274,22 @@ def test_snakemake_passthrough_and_scheduler(mock_exists, mock_makedirs, mock_to
     run_simphyni(args)
     cmd = mock_subprocess.call_args[0][0]
     assert cmd.count("--scheduler") == 1 and cmd[cmd.index("--scheduler") + 1] == "ilp"
+
+
+@patch('subprocess.run')
+@patch('pandas.DataFrame.to_csv')
+@patch('os.makedirs')
+@patch('os.path.exists')
+def test_user_config_is_merged_into_the_cli_config(mock_exists, mock_makedirs, mock_to_csv, mock_subprocess):
+    """Snakemake keeps only the last --config: user entries must be merged into the CLI's and win."""
+    mock_exists.return_value = True
+    args = mock_args_obj(traits="data.csv", tree="tree.nwk", run_traits="ALL", sample_name="s",
+                         snakemake_args=["--", "--config", "acr_mode=empirical", "trials=64",
+                                         "--use-conda", "-C", "x=1", "--config=y=2"])
+    run_simphyni(args)
+    cmd = mock_subprocess.call_args[0][0]
+    assert cmd.count("--config") == 1 and "-C" not in cmd
+    cfg = cmd[cmd.index("--config") + 1:]
+    assert {"acr_mode=empirical", "x=1", "y=2"} <= set(cfg)
+    assert cfg.index("trials=64") > cfg.index("trials=512")      # user value comes last
+    assert "--use-conda" in cmd[:cmd.index("--config")]
