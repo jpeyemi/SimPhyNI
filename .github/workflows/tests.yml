@@ -1,0 +1,43 @@
+name: tests
+
+on:
+  # release branches are tested through their pull request; listing them here too ran every job twice
+  push:
+    branches: [master, dev]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install . pytest
+      - name: Tests (golden fixtures compared at rtol 1e-4, atol 1e-6 across platforms)
+        env:
+          SIMPHYNI_GOLDEN_RTOL: "1e-4"
+          SIMPHYNI_GOLDEN_ATOL: "1e-6"
+        run: python -m pytest tests -q
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and check sdist + wheel
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*

@@ -24,8 +24,7 @@ default-resources:
 set-threads:
   reformat_csv: 1
   reformat_tree: 1
-  pastml: 64
-  aggregatepastml: 64
+  ancestral_reconstruction: 64
   SimPhyNI: 64
 
 set-resources:
@@ -37,13 +36,9 @@ set-resources:
     mem_mb: 16000
     runtime: "30m"
     cpus: 1
-  pastml:
+  ancestral_reconstruction:
     mem_mb: 64000
-    runtime: "12h"
-    cpus: 64
-  aggregatepastml:
-    mem_mb: 64000
-    runtime: "1.5h"
+    runtime: "4h"
     cpus: 64
   SimPhyNI:
     mem_mb: 64000

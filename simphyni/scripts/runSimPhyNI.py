@@ -11,8 +11,8 @@ def main():
     # ----------------------
     # Argument Parsing
     # ----------------------
-    parser = argparse.ArgumentParser(description="Run SimPhyNI KDE-based trait simulation.")
-    parser.add_argument("-p", "--pastml", required=True, help="Path to PastML output CSV")
+    parser = argparse.ArgumentParser(description="Run the SimPhyNI simulation and association test.")
+    parser.add_argument("-p", "--pastml", required=True, help="Ancestral reconstruction CSV (run_ancestral_reconstruction.py)")
     parser.add_argument("-s", "--systems", required=True, help="Path to input traits CSV")
     parser.add_argument("-t", "--tree", required=True, help="Path to rooted Newick tree")
     parser.add_argument("-o", "--outdir", required=True, help="Output path to save the Sim object")
@@ -36,24 +36,36 @@ def main():
     parser.add_argument(
         "--include-flagged",
         action=argparse.BooleanOptionalAction,
-        default=False,
+        default=True,
         help=(
-            "Include traits with miscalibrated null distributions in significance "
-            "testing. By default these traits are excluded and their pairs assigned "
-            "p=0.5. With --include-flagged they are simulated normally and results "
-            "are annotated with a null_calibrated=False column. "
-            "Use Sim.get_flagged_traits() or check null_calibrated in the output CSV "
-            "to identify which pairs are affected. (Default: disabled)"
+            "Test traits whose null distribution may be miscalibrated (sparse events "
+            "with highly asymmetric eligible regions). Their pairs are simulated "
+            "normally and marked null_calibrated=False in the output. "
+            "--no-include-flagged drops them from the results instead. "
+            "(Default: enabled)"
         ),
     )
+    parser.add_argument("--trials", type=int, default=512,
+                        help="Null replicates per trait (default: 512)")
+    parser.add_argument("--composite", action=argparse.BooleanOptionalAction, default=False,
+                        help="Composite null: report max(p_whole-tree, p_pair-region) (valid if either null holds)")
+    parser.add_argument("--refine-p", type=float, default=0.01,
+                        help="Re-test pairs with p below this with --refine-n fresh replicates and a "
+                             "GPD tail fitted to the top 1%% (default: 0.01; 0 disables)")
+    parser.add_argument("--refine-max-pairs", type=int, default=5000,
+                        help="At most this many smallest-p pairs are refined (default: 5000)")
+    parser.add_argument("--refine-n", type=int, default=32768,
+                        help="Replicates per trait in the refinement stage (default: 32768)")
+    parser.add_argument("--output-format", choices=["csv", "parquet"], default="csv",
+                        help="File format of the result tables (default: csv)")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="Random seed for reproducible simulations (default: unseeded)")
     args = parser.parse_args()
 
     # ----------------------
     # Load & normalise ACR parameters
     # ----------------------
-    # Read without specifying index_col so 'gene' is always a plain column regardless
-    # of whether the CSV came from the API pipeline (index=False) or the legacy
-    # pastml.py + GL_tab.py pipeline (written with a numeric index).
+    # Read without index_col so 'gene' is always a plain column.
     pastml_df = pd.read_csv(args.pastml)
 
     # If 'gene' ended up as the index name rather than a column (e.g. read with
@@ -61,26 +73,18 @@ def main():
     if 'gene' not in pastml_df.columns and pastml_df.index.name == 'gene':
         pastml_df = pastml_df.reset_index()
 
-    # Counting method selection — intentionally not exposed as a CLI argument.
-    # The preferred method is fixed here based on benchmarking results
-    # (see dev/benchmark_reconstruction.py); users do not need to tune this.
-    #
-    # FLOW + ORIGINAL (pipeline default):
-    #   Soft probability-flow rates: Σ max(0, P(child=1) − P(parent=1))
-    #   with a P(parent=0)-weighted subsize denominator (IQR-filtered) and
-    #   dist_marginal as the emergence threshold gate.
-    #   Requires 'gains_flow' in the CSV, which is written by
-    #   run_ancestral_reconstruction.py when --reconstruction=MPPA or all
-    #   (the Snakefile default).
-    #
-    # JOINT + ORIGINAL (legacy fallback):
-    #   Hard discrete counts from the JOINT ML reconstruction.
-    #   Used automatically when the CSV lacks 'gains_flow' — i.e. ACR was run
-    #   with --reconstruction=JOINT or via the legacy pastml CLI pipeline.
-    # if 'gains_flow' in pastml_df.columns:
-    #     pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL')
-    # else:
-    pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL',no_threshold=False)
+    # Rates come from the marginal reconstruction (FLOW counting), fixed here rather than
+    # exposed as an option:
+    #   gains/losses = Σ max(0, P(child=1) − P(parent=1)) (and the reverse) over branches,
+    #   with a P(parent=0)-weighted, IQR-capped branch-length denominator and dist_marginal
+    #   as the emergence threshold.
+    # FLOW needs the marginal columns written by run_ancestral_reconstruction.py; fail clearly
+    # (instead of with a KeyError) on a CSV from another source.
+    if 'gains_flow' not in pastml_df.columns:
+        raise SystemExit(
+            "SimPhyNI needs the marginal ancestral reconstruction columns (gains_flow missing); "
+            "produce the ACR CSV with run_ancestral_reconstruction.py.")
+    pastml_df = build_sim_params(pastml_df, counting='FLOW', subsize='ORIGINAL', no_threshold=False)
 
     # ----------------------
     # Simulation Setup
@@ -102,7 +106,10 @@ def main():
     # Run Simulation
     # ----------------------
     print("Running SimPhyNI analysis...")
-    Sim.run_simulation(cores=args.cores, gamma=False, include_flagged=args.include_flagged, use_clade_mask=False)
+    Sim.run_simulation(include_flagged=args.include_flagged, seed=args.seed,
+                       trials=args.trials, refine_p=args.refine_p,
+                       refine_max_pairs=args.refine_max_pairs, refine_n=args.refine_n,
+                       composite=args.composite)
 
     # ----------------------
     # Save Outputs
@@ -114,41 +121,15 @@ def main():
         with open(output_dir / 'simphyni_object.pkl', 'wb') as f:
             pickle.dump(Sim, f)
 
-    Sim.get_results().to_csv(output_dir / 'simphyni_results.csv')
-    print("Simulation completed.")
-
-    PVAL_COLS = {
-        'uncorrected': 'pval_naive',
-        'bh':          'pval_bh',
-        'by':          'pval_by',
-        'bonf':        'pval_bonf',
-    }
+    paths = Sim.write_outputs(output_dir, fmt=args.output_format)
+    print("Simulation completed. Wrote " + ", ".join(str(p) for p in paths.values()))
 
     if args.plot:
-        if args.run_traits > 0 and Sim.run_trait_names:
-            # Specific traits mode: volcano per trait+method, rectangular heatmap per method
-            for trait in Sim.run_trait_names:
-                safe = trait.replace('/', '_').replace(' ', '_')
-                for label, col in PVAL_COLS.items():
-                    Sim.plot_volcano(
-                        trait=trait,
-                        pval_col=col,
-                        output_file=str(output_dir / f'volcano_{safe}_{label}.png')
-                    )
-            for label, col in PVAL_COLS.items():
-                Sim.plot_heatmap_subset(
-                    run_traits=Sim.run_trait_names,
-                    pval_col=col,
-                    output_file=str(output_dir / f'heatmap_subset_{label}.png')
-                )
-        else:
-            # All-by-all mode: scalable symmetric heatmaps
-            for label, col in PVAL_COLS.items():
-                Sim.plot_results(
-                    pval_col=col,
-                    output_file=str(output_dir / f'heatmap_{label}.png'),
-                    figure_size=-1
-                )
+        from simphyni.plotting import summary_plots
+        long, _, traits = Sim._outputs
+        query = list(Sim.run_trait_names) if args.run_traits > 0 and getattr(Sim, 'run_trait_names', None) else None
+        made = summary_plots(long, traits, output_dir, query_traits=query)
+        print("Plots: " + ", ".join(str(m) for m in made))
 
 
 if __name__ == '__main__':
