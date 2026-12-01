@@ -34,7 +34,7 @@ every release.
 
 ## 1. Installation
 
-**conda (recommended):**
+Install SimPhyNI from bioconda:
 
 ```bash
 conda config --add channels conda-forge
@@ -44,14 +44,15 @@ conda activate simphyni
 simphyni version
 ```
 
-**From source** (development version):
+**From source** (development version only; dependencies still come from conda):
 
 ```bash
 git clone https://github.com/jpeyemi/SimPhyNI.git
 cd SimPhyNI
-conda env create -f simphyni/envs/simphyni.yaml -n simphyni
-conda activate simphyni
-pip install -e .
+conda env create -f simphyni/envs/simphyni.yaml -n simphyni-dev
+conda activate simphyni-dev
+conda install -c bioconda "snakemake-minimal>=9.10"
+pip install --no-deps -e .       # links the checkout; installs no packages
 simphyni version
 ```
 
@@ -491,7 +492,7 @@ were removed in 3.0.0rc2, and `simphyni run` now rejects them:
 | `--combine mean`, `--null anchored`, `--gate-p` | experimental variants of the anchored test |
 | `--config use_pastml=True`, `--config reconstruction=JOINT\|MPPA` | the PastML reconstruction engine and partial reconstructions |
 
-To reproduce results from an earlier version, install that version (e.g. `pip install simphyni==2.0.0`).
+To reproduce results from an earlier version, install that version (e.g. `conda install simphyni=2.0.0`).
 The removed code is kept in the git history.
 
 ---

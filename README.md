@@ -142,7 +142,7 @@ SimPhyNI and other methods on every release.
   It is not needed for genome-wide analyses ([guide §7.4](docs/USER_GUIDE.md#74-lineage-confined-traits-and-co_confined)).
 - `--trials` (default 512): replicates per trait.
 
-To reproduce results from SimPhyNI 2.x, install that version (`pip install simphyni==2.0.0`); its null
+To reproduce results from SimPhyNI 2.x, install that version (`conda install simphyni=2.0.0`); its null
 model is not part of 3.0.
 
 **Reading results.** Select pairs with `pval_bh < 0.05` and order them by `effect_shrunk`. Use `pval_by`
@@ -179,7 +179,7 @@ simphyni download-cluster-profile
 Edit `cluster_profile/config.yaml` for your computing cluster, then install the appropriate Snakemake executor from the available catalog: https://snakemake.github.io/snakemake-plugin-catalog/index.html (SLURM shown below):
 
 ```bash
-pip install snakemake-executor-plugin-slurm
+conda install -c bioconda snakemake-executor-plugin-slurm
 ```
 
 Run SimPhyNI with the `--profile` flag:
