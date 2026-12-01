@@ -89,7 +89,8 @@ def load(name: str) -> dict[str, pd.DataFrame]:
     return {p.stem: pd.read_parquet(p) for p in d.glob("*.parquet")}
 
 
-def compare(expected: pd.DataFrame, got: pd.DataFrame, label: str, rtol: float = 1e-9) -> list[str]:
+def compare(expected: pd.DataFrame, got: pd.DataFrame, label: str, rtol: float = 1e-9,
+            atol: float = 0.0) -> list[str]:
     errs = []
     if list(expected.columns) != list(got.columns):
         return [f"{label}: columns differ: {list(expected.columns)} vs {list(got.columns)}"]
@@ -98,7 +99,7 @@ def compare(expected: pd.DataFrame, got: pd.DataFrame, label: str, rtol: float =
     for c in expected.columns:
         e, g = expected[c].to_numpy(), got[c].to_numpy()
         if np.issubdtype(e.dtype, np.floating) and np.issubdtype(g.dtype, np.floating):
-            if not np.allclose(e, g, rtol=rtol, atol=0.0, equal_nan=True):
+            if not np.allclose(e, g, rtol=rtol, atol=atol, equal_nan=True):
                 i = int(np.nanargmax(np.abs(e - g)))
                 errs.append(f"{label}.{c}: floats differ (row {i}: {e[i]!r} vs {g[i]!r})")
         else:

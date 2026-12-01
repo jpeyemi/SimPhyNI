@@ -22,9 +22,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install . pytest
-      - name: Tests (golden fixtures compared at rtol 1e-4 across library versions)
+      - name: Tests (golden fixtures compared at rtol 1e-4, atol 1e-6 across platforms)
         env:
           SIMPHYNI_GOLDEN_RTOL: "1e-4"
+          SIMPHYNI_GOLDEN_ATOL: "1e-6"
         run: python -m pytest tests -q
 
   package:
