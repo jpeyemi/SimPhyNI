@@ -482,7 +482,7 @@ For performance comparisons with other tools, and how they change across release
 ## 12. Options removed in 3.0
 
 SimPhyNI 3.0 contains only the null model described in section 10. These 2.x and development options
-were removed in 3.0.0rc2, and `simphyni run` now rejects them:
+were removed in 3.0.0, and `simphyni run` now rejects them:
 
 | removed option | what it did |
 |---|---|

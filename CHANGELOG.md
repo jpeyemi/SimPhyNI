@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0rc2 (release candidate for 3.0.0)
+## 3.0.0
 
 The code is trimmed to the 3.0 default pipeline. Results are unchanged: the regression test
 (`tests/test_golden.py`) reproduces the 3.0.0rc1 output tables and ancestral-reconstruction columns
@@ -125,4 +125,4 @@ downstream scripts written for 2.x need updating. The full documentation is in
   lineage-confined genes).
 - **Ranking:** use `effect_shrunk` instead of `effect size`.
 - **Raw p-values** (`pval_naive`) are in `simphyni_results_long`.
-- **Reproducing 2.x results:** install SimPhyNI 2.x (`--null legacy` was removed in 3.0.0rc2).
+- **Reproducing 2.x results:** install SimPhyNI 2.x (`--null legacy` was removed in 3.0.0).
