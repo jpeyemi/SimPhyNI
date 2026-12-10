@@ -1,13 +1,10 @@
 from .tree_simulator import TreeSimulator
 from .pair_statistics import pair_statistics
-from .simulation import (simulate_glrates_bit, sim_bit, compres, build_sim_params, build_clade_mask)
+from .simulation import build_sim_params, flag_uncalibratable_traits
 
 __all__ = [
     "TreeSimulator",
     "pair_statistics",
-    "simulate_glrates_bit",
-    "sim_bit",
-    "compres",
     "build_sim_params",
-    "build_clade_mask",
+    "flag_uncalibratable_traits",
 ]

@@ -3,21 +3,16 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from ete3 import Tree
-from .simulation import *
-from .Utils import *
+from ete3 import Tree, TreeNode
 import statsmodels.stats.multitest as sm
-from matplotlib.colors import LinearSegmentedColormap
 from typing import Literal
-from typing import List, Tuple, Set, Dict
-from .pair_statistics import *
-import numpy as np
 from scipy.special import loggamma
-from scipy.stats import hypergeom
+
+from .simulation import flag_uncalibratable_traits, iqr_branch_cap
 
 # traits_io lives in simphyni/scripts/ — add to path for bare import
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
-from traits_io import get_trait_metadata, load_trait_columns_filtered, _is_parquet
+from traits_io import get_trait_metadata, load_trait_columns_filtered
 
 class TreeSimulator:
 
@@ -55,7 +50,7 @@ class TreeSimulator:
 
         # Handle observed data
         if isinstance(self.obsdatafile, pd.DataFrame):
-            # DataFrame passed directly — use as-is (backward compat / tests)
+            # DataFrame passed directly — use as-is
             self.obsdf = self.obsdatafile.copy()
             self._obs_lazy = False
             self._binarize_obs()
@@ -68,10 +63,11 @@ class TreeSimulator:
             self.obsdf = None   # populated in initialize_simulation_parameters
 
     def _binarize_obs(self):
-        """Binarize and normalize self.obsdf in-place."""
-        self.obsdf[self.obsdf > 0.5] = 1
-        self.obsdf.fillna(0, inplace=True)
-        self.obsdf = self.obsdf.astype(int)
+        """Binarize and normalize self.obsdf in-place. NaN values are preserved."""
+        df = self.obsdf.apply(pd.to_numeric, errors='coerce')
+        na_mask = df.isna()
+        self.obsdf = (df > 0.5).astype(float)
+        self.obsdf[na_mask] = np.nan
         self.obsdf.index = self.obsdf.index.astype(str)
 
     def _load_obs_filtered_to_leaves(self, leaf_names: set) -> pd.DataFrame:
@@ -109,10 +105,8 @@ class TreeSimulator:
 
     def initialize_simulation_parameters(self, prevalence_threshold = 0.00, collapse_threshold = 0.000, run_traits = 0, vars = None, targets = None, pre_filter = True):
         """
-        Initializes simulation parameters from pastml file and sets the pair_statistic method for run
-        Must be run before each simulation
-
-        :param pair_statistic: a fucniton that takes two lists of elements and outputs an interpretable score (float)
+        Load the tree and observed traits, and enumerate the pairs to test.
+        Must be run before each simulation.
         """
         if not self.tree:
             self.tree = Tree(self.treefile, 1)
@@ -131,8 +125,6 @@ class TreeSimulator:
                 if not node.is_leaf():
                     name = f"internal_{idx}"
                     node.name = name
-
-        self.pair_statistic = pair_statistics._log_odds_ratio_statistic
 
         # If obs was deferred, load now — filtered to tree leaves only
         if getattr(self, '_obs_lazy', False) and self.obsdf is None:
@@ -154,7 +146,7 @@ class TreeSimulator:
         self.set_pairs(vars,targets, prevalence_threshold=prevalence_threshold, pre_filter = pre_filter)
 
     def set_pairs(self, vars, targets, prevalence_threshold: float = 0.00, batch_size = 1000, pre_filter = True):
-        self.pairs, self.obspairs = self._get_pair_data(self.obsdf_modified[vars],self.obsdf_modified[targets], prevalence_threshold=prevalence_threshold,batch_size=batch_size,pre_filter = pre_filter)
+        self.pairs = self._get_pair_data(self.obsdf_modified[vars],self.obsdf_modified[targets], prevalence_threshold=prevalence_threshold,batch_size=batch_size,pre_filter = pre_filter)
 
 
     def _collapse_tree_tips(self, threshold):
@@ -162,55 +154,72 @@ class TreeSimulator:
         Combine leaves i,j of the obeserved trait dataframe, `obsdf`, for all leaves within
         a distacnce of threshold from eachother. Does not mutate original obsdf 
 
-        :param threshold: a fraction of the longest branch length from root to tip
-        :returns: new dataframe of combined leaves
+        :param threshold: a fraction of the longest branch length from root to tip.
+                          ``threshold <= 0`` (the default) disables collapsing: the tree is
+                          only pruned to the samples present in ``obsdf``.
+        :returns: new dataframe of combined leaves, rows in tree leaf order
         """
         assert(type(self.tree) == TreeNode)
-        # if threshold == 0: 
-        #     treeleaves = set(self.tree.get_leaf_names())
-        #     self.tree.prune([i for i in self.obsdf.index if i in treeleaves], preserve_branch_length=True)
-        #     return self.obsdf.copy()
-        
+        tree_leaves = set(self.tree.get_leaf_names())
+        keep = [i for i in self.obsdf.index if i in tree_leaves]
+        self.tree.prune(keep, preserve_branch_length=True)
+        if threshold <= 0:
+            # Previously `distance <= 0` still merged sister tips joined by
+            # zero-length branches (common in PanX / NJ trees), keeping one
+            # tip's traits and discarding the other's, in an order that
+            # depended on memory addresses.  Threshold 0 now means "no merge".
+            return self.obsdf.loc[self.tree.get_leaf_names()].copy()
+
         threshold = self.tree.get_distance(self.tree,self.tree.get_farthest_leaf()[0]) * threshold
         obsdf = self.obsdf.copy()
-        self.tree.prune([i for i in self.obsdf.index if i in set(self.tree.get_leaf_names())], preserve_branch_length=True)
-        node_queue = set(self.tree.get_leaves())
-        to_prune = set()
+        # Ordered queue (dict keys keep insertion order) so the result is
+        # deterministic; a set of nodes iterates in memory-address order.
+        node_queue = dict.fromkeys(self.tree.get_leaves())
+        to_prune = {}
         while(node_queue):
-            current_node: TreeNode = node_queue.pop()
+            current_node: TreeNode = next(iter(node_queue))
+            del node_queue[current_node]
             sisters = current_node.get_sisters()
             if not sisters:
-                to_prune.add(current_node)
+                to_prune[current_node] = None
                 continue
             sibling: TreeNode = sisters[0]
             if not sibling.is_leaf():
-                to_prune.add(current_node)
+                to_prune[current_node] = None
                 continue
             distance = current_node.dist + sibling.dist
             if distance <= threshold:
                 if current_node.up:
                     # Choosing first node seen as rep
                     obsdf.loc[current_node.up.name] = obsdf.loc[current_node.name]
-                    node_queue.add(current_node.up)
+                    node_queue[current_node.up] = None
             else:
-                to_prune.add(current_node)
-                to_prune.add(sibling)
-            if sibling in node_queue:
-                node_queue.remove(sibling)
-        
-        # print(obsdf.index)
-        self.tree.prune(to_prune, preserve_branch_length= True)
+                to_prune[current_node] = None
+                to_prune[sibling] = None
+            node_queue.pop(sibling, None)
+
+        self.tree.prune(list(to_prune), preserve_branch_length= True)
         obsdf[obsdf>1]=1
-        return obsdf.loc(axis = 0)[tuple(map(lambda x: x.name, to_prune))]
-    
-    def _get_pair_data(self, vars: pd.DataFrame, targets: pd.DataFrame, prevalence_threshold: float = 0.00, batch_size = 1000, pre_filter = False) -> Tuple[np.ndarray, np.ndarray]:
+        return obsdf.loc(axis = 0)[[n.name for n in self.tree.get_leaves()]]
+
+    @staticmethod
+    def count_unique_pairs(vars, targets) -> int:
+        """Number of distinct unordered pairs {a, b}, a != b, with a in vars and b in targets.
+
+        Ordered pairs with a != b number |V||T| - |I| (I = V & T); those with
+        both members in I appear twice, so subtract |I|(|I|-1)/2 once more.
+        All-vs-all (V == T, n traits) gives n(n-1)/2; disjoint sets give |V||T|.
         """
-        Returns a list of trait pairs and a NumPy array of their test statistic results 
-        for all traits with prevalence above a given threshold.
+        n_shared = len(set(vars) & set(targets))
+        return len(vars) * len(targets) - n_shared - n_shared * (n_shared - 1) // 2
+
+    def _get_pair_data(self, vars: pd.DataFrame, targets: pd.DataFrame, prevalence_threshold: float = 0.00, batch_size = 1000, pre_filter = False) -> np.ndarray:
+        """
+        Unordered pairs (var, target), var != target, of traits with prevalence above a
+        given threshold (and, with pre_filter, Fisher p < 0.05).  Also sets total_tests.
 
         :param prevalence_threshold: Minimum prevalence for traits to be included [0,1]
-        :param single_trait: True if only pairs including the first trait are wanted
-        :returns: NumPy array of pairs, NumPy array of pair statistics
+        :returns: (n_pairs, 2) NumPy array of trait names
         """
 
         # Filter by prevalence
@@ -219,53 +228,48 @@ class TreeSimulator:
         var_cols = np.array(vars.columns)
         target_cols = np.array(targets.columns)
 
-        valid_vars_mask = (vars_np.sum(axis=0) >= prevalence_threshold * vars_np.shape[0])
-        valid_targets_mask = (targets_np.sum(axis=0) >= prevalence_threshold * targets_np.shape[0])
+        valid_vars_mask = (np.nansum(vars_np, axis=0) >= prevalence_threshold * vars_np.shape[0])
+        valid_targets_mask = (np.nansum(targets_np, axis=0) >= prevalence_threshold * targets_np.shape[0])
 
         valid_vars = var_cols[valid_vars_mask]
         valid_targets = target_cols[valid_targets_mask]
 
         if valid_vars.size == 0 or valid_targets.size == 0:
-            return np.array([]), np.array([])
+            return np.array([])
 
         def fisher_significant_pairs(vars: pd.DataFrame, targets: pd.DataFrame, valid_vars, valid_targets, pval_threshold: float = 0.05):
-            X = vars.to_numpy().astype(bool)
-            Y = targets.to_numpy().astype(bool)
-            n = X.shape[0]
+            X_raw = vars.to_numpy()
+            Y_raw = targets.to_numpy()
+            X_valid = np.isfinite(X_raw)
+            Y_valid = np.isfinite(Y_raw)
+            X = np.where(X_valid, X_raw > 0, False)
+            Y = np.where(Y_valid, Y_raw > 0, False)
 
-            # Compute all pairwise contingency counts efficiently
-            a = X.T @ Y                      # (n_vars x n_targets) both=1
-            sX = X.sum(axis=0)               # (n_vars,)
-            sY = Y.sum(axis=0)               # (n_targets,)
+            # Per-pair jointly-valid tip counts
+            n = X_valid.astype(np.float64).T @ Y_valid.astype(np.float64)
+            a = X.astype(np.float64).T @ Y.astype(np.float64)
+            # Marginals restricted to jointly-valid tips
+            sX_valid = X.astype(np.float64).T @ Y_valid.astype(np.float64)
+            sY_valid = X_valid.astype(np.float64).T @ Y.astype(np.float64)
 
-            b = sX[:, None] - a              # (i=1, j=0)
-            c = sY[None, :] - a              # (i=0, j=1)
-            d = n - (a + b + c)              # both=0
+            b = sX_valid - a
+            c = sY_valid - a
 
-            # Compute marginals
             row1 = a + b
-            row2 = c + d
+            row2 = n - row1
             col1 = a + c
-            n_all = n
 
-            # Log-binomial function
             def logC(n, k):
                 return loggamma(n + 1) - loggamma(k + 1) - loggamma(n - k + 1)
 
-            # log probability of observed a under null
-            logp_obs = logC(row1, a) + logC(row2, col1 - a) - logC(n_all, col1)
+            logp_obs = logC(row1, a) + logC(row2, col1 - a) - logC(n, col1)
             p_obs = np.exp(logp_obs)
 
-            # approximate two-sided p-value as 2 * min(one-sided, 1)
             p_two = np.minimum(1.0, 2 * p_obs)
+            p_two[~np.isfinite(p_two)] = 1.0
 
-            # Mask NaNs and invalids
-            p_two[np.isnan(p_two)] = 1.0
-
-            # Apply significance threshold
             sig_mask = p_two < pval_threshold
 
-            # Get indices of significant pairs
             i_idx, j_idx = np.where(sig_mask)
 
             sig_pairs = np.column_stack((valid_vars[i_idx], valid_targets[j_idx]))
@@ -287,118 +291,58 @@ class TreeSimulator:
             seen.add((a, b))
             keep.append((a, b))
         pairs = np.array(keep)
-        
-        self.total_tests = len(valid_vars) * len(valid_targets) - len(set(valid_vars) & set(valid_targets))
-            
 
-        all_stats = []
-        # Process pairs in batches
-        for i in range(0, len(pairs), batch_size):
-            batch_pairs = pairs[i:i + batch_size]
-            pair_vars = vars.loc[:,batch_pairs[:, 0]].to_numpy()
-            pair_targets = targets.loc[:,batch_pairs[:, 1]].to_numpy()
-            
-            # Compute statistics for the current batch
-            batch_stats = self.pair_statistic(pair_vars, pair_targets)
-            all_stats.append(batch_stats)
+        self.total_tests = self.count_unique_pairs(valid_vars, valid_targets)
 
-        # Concatenate all batch statistics
-        stats = np.concatenate(all_stats, axis=0)
+        if len(pairs) == 0:
+            return np.array([])
+        return pairs
 
-        return pairs, stats
-
-    def _get_pair_data2(self, obsdf: pd.DataFrame, pairs: list[tuple[str, str]], prevalence_threshold: float = 0.00, batch_size: int = 1000) -> tuple[np.ndarray, np.ndarray]:
+    def run_simulation(self, cores=-1, include_flagged=True, seed=None, trials=512,
+                       refine_p=0.01, refine_max_pairs=5000, refine_n=32768, composite=False):
         """
-        Returns a list of trait pairs (as column names) and a NumPy array of their test statistic results 
-        for all traits with prevalence above the given threshold.
+        Simulate each trait's null and test every pair (results in self.result).
 
-        :param obsdf: DataFrame containing the trait data
-        :param pairs: List of tuples containing the column names to compute pair statistics
-        :param prevalence_threshold: Minimum prevalence for traits to be included [0,1]
-        :param batch_size: Number of pairs processed in a batch
-        :returns: NumPy array of valid pairs (column names), NumPy array of pair statistics
+        The null: each trait evolves on the tree with its marginal-reconstruction
+        rates (exact two-state transitions on every branch, branch lengths capped at
+        the IQR bound used for the rate denominators), ``trials`` replicates per trait.
+        Pairs are scored with the GSC-weighted anchored test (fastsim.run_anchored).
+
+        :param cores: unused (kept for call compatibility; Numba uses all cores).
+        :param include_flagged: If True (default), pairs involving traits whose null
+                                distribution may be miscalibrated are tested normally and
+                                marked null_calibrated=False.  If False, those pairs are
+                                excluded from the results (and counted as p=1 in
+                                multiple-testing correction).
+        :param seed: Optional int for reproducible results.
+        :param trials: Null replicates per trait.
+        :param refine_p: Pairs with p below this are re-tested with refine_n fresh
+                         replicates and a GPD tail (0 or None disables).
+        :param refine_max_pairs: At most this many smallest-p pairs are re-tested.
+        :param refine_n: Replicates per trait when re-testing.
+        :param composite: Also require significance under a null confining both traits to
+                          the union of their MRCA clades (reports the larger p).
         """
-        # Convert to NumPy arrays for efficient computation
-        obs_np = obsdf.to_numpy()
-        obs_cols = np.array(obsdf.columns)
+        self._trials = trials
+        self._refine_n = refine_n
+        self._anchored_opts = dict(trials=trials, refine_p=refine_p or None,
+                                   refine_max_pairs=refine_max_pairs, refine_n=refine_n,
+                                   composite=composite)
+        self._simulate_and_evaluate(include_flagged=include_flagged, seed=seed)
 
-        # Map column names to indices for fast access
-        col_idx = {col: i for i, col in enumerate(obs_cols)}
-
-        # Convert pairs from column names to indices
-        pair_indices = np.array([(col_idx[i], col_idx[j]) for i, j in pairs])
-
-        # Get valid trait masks based on prevalence
-        prevalence_counts = (obs_np != 0).sum(axis=0)
-        valid_mask = prevalence_counts >= (prevalence_threshold * obs_np.shape[0])
-
-        # Filter valid pairs based on prevalence
-        valid_pairs_mask = valid_mask[pair_indices[:, 0]] & valid_mask[pair_indices[:, 1]]
-        valid_pairs_indices = pair_indices[valid_pairs_mask]
-
-        if valid_pairs_indices.size == 0:
-            return np.array([]), np.array([])
-
-        # Convert valid pairs back to column names
-        valid_pairs = np.array([(obs_cols[i], obs_cols[j]) for i, j in valid_pairs_indices])
-
-        # Process valid pairs in batches
-        all_stats = []
-        for i in range(0, len(valid_pairs_indices), batch_size):
-            batch_indices = valid_pairs_indices[i:i + batch_size]
-            pair_vars = obs_np[:, batch_indices[:, 0]]
-            pair_targets = obs_np[:, batch_indices[:, 1]]
-
-            batch_stats = self.pair_statistic(pair_vars, pair_targets)
-            all_stats.append(batch_stats)
-
-        # Concatenate all batch statistics
-        stats = np.concatenate(all_stats, axis=0)
-
-        valid_pairs = np.array([(obs_cols[i], obs_cols[j]) for i, j in valid_pairs_indices])
-
-        return valid_pairs, stats
-
-    def run_simulation(self, cores=-1, gain_mask=None, loss_mask=None, gene_order=None,
-                       gamma=False, include_flagged=False, use_clade_mask=False):
-        """
-        Runs the tree simulation and stores results.
-
-        :param gain_mask: Optional boolean array (n_nodes, n_traits) — per-node gain eligibility.
-                          Must be aligned to gene_order (the full ordered list of trait names used
-                          when the mask was built). Columns are sub-selected automatically for the
-                          traits actually simulated.
-        :param loss_mask: Matching loss eligibility mask.
-        :param gene_order: List of trait names corresponding to mask columns.
-        :param gamma: If True, sample each trial's rate from the Jeffreys posterior
-                      Gamma(count + 0.5, 1/subsize) instead of using the point estimate.
-                      Widens the null for traits with few events; negligible effect for
-                      large counts.  Default False.
-        :param include_flagged: If False (default), pairs involving traits with miscalibrated
-                                null distributions are excluded from simulation and assigned p=0.5
-                                in multiple-testing correction.  If True, those pairs are simulated
-                                normally but marked with null_calibrated=False in the results so
-                                downstream users can distinguish them.
-        """
-        self._gain_mask      = gain_mask
-        self._loss_mask      = loss_mask
-        self._gene_order     = gene_order or []
-        self._use_clade_mask = use_clade_mask and (gain_mask is None)
-        self._simulate_and_evaluate(cores=cores, gamma=gamma, include_flagged=include_flagged)
-
-    def _simulate_and_evaluate(self, alpha=0.05, cores=-1, gamma=False, include_flagged=False):
+    def _simulate_and_evaluate(self, alpha=0.05, include_flagged=True, seed=None):
         traits_to_simulate = np.unique(self.pairs.flatten())
 
-        # PastML skips constant traits (< 2 unique states), so they are absent
+        # The reconstruction skips constant traits (< 2 unique states), so they are absent
         # from self.pastml. Drop any pairs where either trait is missing so that
-        # those pairs fall into the p=0.5 bucket in _multiple_test_correction.
+        # those pairs fall into the p=1 bucket in _multiple_test_correction.
         pastml_traits = set(self.pastml.index)
         missing = [t for t in traits_to_simulate if t not in pastml_traits]
         if missing:
             import warnings
             preview = missing[:5]
             warnings.warn(
-                f"{len(missing)} trait(s) absent from PastML output (likely constant) "
+                f"{len(missing)} trait(s) absent from the ancestral reconstruction (likely constant) "
                 f"and will be skipped: {preview}{'...' if len(missing) > 5 else ''}"
             )
             valid_mask = (
@@ -406,7 +350,6 @@ class TreeSimulator:
                 np.isin(self.pairs[:, 1], list(pastml_traits))
             )
             self.pairs    = self.pairs[valid_mask]
-            self.obspairs = self.obspairs[valid_mask]
             traits_to_simulate = np.unique(self.pairs.flatten())
 
         if len(traits_to_simulate) == 0:
@@ -419,20 +362,21 @@ class TreeSimulator:
         # Detect traits whose Poisson null distribution is systematically
         # miscalibrated (sparse events + subsize asymmetry).
         #
-        # include_flagged=False (default): remove their pairs from simulation
-        #   so they fall into the p=0.5 bucket in _multiple_test_correction.
-        # include_flagged=True: simulate normally but annotate results with
-        #   null_calibrated=False so downstream users can distinguish them.
+        # include_flagged=True (default): simulate normally but annotate
+        #   results with null_calibrated=False so users can distinguish them.
+        # include_flagged=False: remove their pairs from the results; they
+        #   fall into the p=1 bucket in _multiple_test_correction.
         # ------------------------------------------------------------------
-        self.flagged_traits = flag_uncalibratable_traits(traits_to_simulate_pastml)
+        self.flagged_traits = flag_uncalibratable_traits(
+            traits_to_simulate_pastml, n_tips=len(self.obsdf_modified))
         if not self.flagged_traits.empty:
             flagged_genes = set(self.flagged_traits['gene'])
             n_flagged = len(flagged_genes)
             if not include_flagged:
                 print(
                     f"[SimPhyNI] Flagging {n_flagged} trait(s) with miscalibrated "
-                    f"null distributions. Their pairs are excluded from simulation "
-                    f"and assigned p=0.5. Use --include-flagged to test them anyway. "
+                    f"null distributions. --no-include-flagged is set: their pairs are "
+                    f"excluded from the results (p=1 in correction). "
                     f"Access via Sim.flagged_traits for details."
                 )
                 keep_pairs = (
@@ -440,14 +384,13 @@ class TreeSimulator:
                     ~np.isin(self.pairs[:, 1], list(flagged_genes))
                 )
                 self.pairs         = self.pairs[keep_pairs]
-                self.obspairs      = self.obspairs[keep_pairs]
                 traits_to_simulate = np.unique(self.pairs.flatten())
                 traits_to_simulate_pastml = self.pastml.loc[traits_to_simulate]
             else:
                 print(
                     f"[SimPhyNI] Flagging {n_flagged} trait(s) with miscalibrated "
-                    f"null distributions. --include-flagged is set: pairs will be "
-                    f"simulated and marked null_calibrated=False in results. "
+                    f"null distributions. Their pairs are simulated and marked "
+                    f"null_calibrated=False in the results. "
                     f"Access via Sim.flagged_traits for details."
                 )
         else:
@@ -464,34 +407,18 @@ class TreeSimulator:
         else:
             self._flagged_pair_mask = np.zeros(len(self.pairs), dtype=bool)
 
-        # Build per-trait eligibility masks for simulation
-        gm = lm = None
-        if self._use_clade_mask:
-            from .simulation import build_clade_mask
-            root_states = traits_to_simulate_pastml['root_state']
-            gm, lm, mrca_bl = build_clade_mask(
-                self.tree, self.obsdf_modified,
-                list(traits_to_simulate),
-                root_states,
-            )
-            # Recalibrate subsize to the MRCA subtree branch length so the
-            # Poisson rate (count / subsize) matches the eligible region.
-            traits_to_simulate_pastml = traits_to_simulate_pastml.copy()
-            traits_to_simulate_pastml['gain_subsize'] = mrca_bl
-            traits_to_simulate_pastml['loss_subsize'] = mrca_bl
-        elif getattr(self, '_gain_mask', None) is not None and self._gene_order:
-            # Legacy: explicit mask passed by the caller
-            col_idx = [self._gene_order.index(g) for g in traits_to_simulate
-                       if g in self._gene_order]
-            if col_idx:
-                gm = self._gain_mask[:, col_idx]
-                lm = self._loss_mask[:, col_idx]
-
-        self.simulation_result = simulate_glrates_bit(
-            tree=self.tree, trait_params=traits_to_simulate_pastml,
-            pairs=self.pairs, obspairs=self.obspairs, cores=cores,
-            gain_mask=gm, loss_mask=lm, gamma=gamma,
-        )
+        from .fastsim import run_anchored
+        mapping = {t: k for k, t in enumerate(traits_to_simulate_pastml.index)}
+        names = np.asarray(traits_to_simulate_pastml.index)
+        pairs_index = np.vectorize(mapping.__getitem__)(self.pairs) if len(self.pairs) else \
+            np.zeros((0, 2), dtype=int)
+        obs_traits = self.obsdf_modified.reindex(index=[l.name for l in self.tree],
+                                                 columns=traits_to_simulate_pastml.index).to_numpy()
+        res = run_anchored(self.tree, traits_to_simulate_pastml, pairs_index, obs_traits,
+                           branch_cap=iqr_branch_cap(self.tree), seed=seed, **self._anchored_opts)
+        res.insert(0, 'second', names[pairs_index[:, 1]])
+        res.insert(0, 'first', names[pairs_index[:, 0]])
+        self.simulation_result = res
         self.simulation_result['T1'] = self.simulation_result['first']
         self.simulation_result['T2'] = self.simulation_result['second']
 
@@ -512,7 +439,7 @@ class TreeSimulator:
         pvals = res['p-value'].values 
         simulated_pairs = len(pvals)
         filtered_pairs = self.total_tests - len(pvals)
-        pvals = np.concatenate((np.array(pvals),np.full(filtered_pairs,0.5)))
+        pvals = np.concatenate((np.array(pvals),np.full(filtered_pairs, 1.0)))
 
         # Benjamini-Hochberg
         res['pval_bh'] = sm.multipletests(pvals, alpha=alpha, method='fdr_bh')[1][:simulated_pairs]
@@ -531,8 +458,140 @@ class TreeSimulator:
                      'pval_naive','pval_bh','pval_by','pval_bonf']
         if 'null_calibrated' in res.columns:
             base_cols.append('null_calibrated')
+        if 'effect_lor' in res.columns:
+            # Empirical-Bayes shrinkage of effect sizes (adaptive shrinkage):
+            # posterior mean effect and local false sign rate, for ordering.
+            from .shrinkage import shrink
+            m_, sd_, lfsr_, _ = shrink(res['effect_lor'].to_numpy(), res['effect_se'].to_numpy())
+            res['effect_shrunk'] = m_
+            res['lfsr'] = lfsr_
+        base_cols += [c for c in ('obs_stat', 'effect_lor', 'effect_se', 'effect_shrunk', 'lfsr',
+                                  'gated', 'p_region', 'refined') if c in res.columns]
         self.result = res[base_cols]
         
+
+    # ------------------------------------------------------------------
+    # Output tables
+    # ------------------------------------------------------------------
+    COMPACT_COLUMNS = ['T1', 'T2', 'direction', 'effect_shrunk', 'lfsr', 'pval_bh', 'pval_by',
+                       'prevalence_T1', 'prevalence_T2', 'n_both', 'co_confined', 'null_calibrated']
+
+    def build_outputs(self, confinement_max_frac=0.35):
+        """Return (long, compact, traits) DataFrames.
+
+        long    : one row per tested pair with every field (see the user guide)
+        compact : the fields needed to select and rank associations
+        traits  : one row per tested trait
+        """
+        from .confinement import trait_confinement, pair_co_confined
+        res = self.result.copy()
+        t1 = res['T1'].astype(str).to_numpy(); t2 = res['T2'].astype(str).to_numpy()
+        obs = self.obsdf_modified.copy()
+        obs.columns = obs.columns.astype(str)
+        traits = sorted(set(t1) | set(t2))
+        V = obs[traits].notna().to_numpy()                       # tip has a value
+        X = (obs[traits].to_numpy() > 0.5)
+        col = {t: k for k, t in enumerate(traits)}
+        i = np.array([col[a] for a in t1]); j = np.array([col[b] for b in t2])
+        n1 = X.sum(0)
+        # pairwise-complete 2x2 tables: tips missing either trait are left out
+        Xf, Vf = X.astype(np.float32), V.astype(np.float32)
+        n_both = np.empty(len(res), np.int64); n_pair = np.empty(len(res), np.int64)
+        n1_pair = np.empty(len(res), np.int64); n2_pair = np.empty(len(res), np.int64)
+        if len(traits) <= 8000:
+            n_both[:] = np.rint((Xf.T @ Xf)[i, j]); n_pair[:] = np.rint((Vf.T @ Vf)[i, j])
+            XV = Xf.T @ Vf
+            n1_pair[:] = np.rint(XV[i, j]); n2_pair[:] = np.rint(XV[j, i])
+        else:
+            for c0 in range(0, len(res), 200_000):
+                sl = slice(c0, c0 + 200_000)
+                a_, b_ = i[sl], j[sl]
+                n_both[sl] = (X[:, a_] & X[:, b_]).sum(0); n_pair[sl] = (V[:, a_] & V[:, b_]).sum(0)
+                n1_pair[sl] = (X[:, a_] & V[:, b_]).sum(0); n2_pair[sl] = (X[:, b_] & V[:, a_]).sum(0)
+        long = pd.DataFrame({'T1': t1, 'T2': t2})
+        long['direction'] = res['direction'].to_numpy()
+        long['n_tips'] = n_pair
+        long['n_both'] = n_both
+        long['n_T1_only'] = n1_pair - n_both
+        long['n_T2_only'] = n2_pair - n_both
+        long['n_neither'] = n_pair - n1_pair - n2_pair + n_both
+        long['prevalence_T1'] = res['prevalence_T1'].to_numpy()
+        long['prevalence_T2'] = res['prevalence_T2'].to_numpy()
+        if 'obs_stat' in res.columns:
+            long['weighted_lor'] = res['obs_stat'].to_numpy()
+            long['null_mean'] = (res['obs_stat'] - res['effect_lor']).to_numpy()
+            long['null_sd'] = res['effect_se'].to_numpy()
+            long['effect_lor'] = res['effect_lor'].to_numpy()
+        long['effect_z'] = (res['effect size'].abs() * res['direction']).to_numpy()
+        for c in ('effect_shrunk', 'lfsr'):
+            long[c] = res[c].to_numpy() if c in res.columns else np.nan
+        for c in ('pval_naive', 'pval_bh', 'pval_by', 'pval_bonf'):
+            long[c] = res[c].to_numpy()
+        if 'refined' in res.columns:
+            long['refined'] = res['refined'].fillna(False).astype(bool).to_numpy()
+            long['n_null'] = np.where(long['refined'], getattr(self, '_refine_n', 32768),
+                                      getattr(self, '_trials', 512))
+        if 'p_region' in res.columns:
+            long['p_region'] = res['p_region'].to_numpy()
+            long['gated'] = res['gated'].fillna(False).astype(bool).to_numpy()
+        long['null_calibrated'] = res['null_calibrated'].to_numpy() if 'null_calibrated' in res.columns else True
+        # descriptive lineage confinement
+        conf, cover = trait_confinement(self.tree, obs[traits], max_frac=confinement_max_frac)
+        cmap = dict(zip(conf['trait'], conf['confined']))
+        long['confined_T1'] = [cmap.get(a, False) for a in t1]
+        long['confined_T2'] = [cmap.get(b, False) for b in t2]
+        long['co_confined'] = pair_co_confined(conf, cover, t1, t2)
+        # estimated number of changes per trait (ancestral reconstruction)
+        P = self.pastml
+        ch = (P['gains'] + P['losses']) if {'gains', 'losses'} <= set(P.columns) else pd.Series(dtype=float)
+        ch.index = ch.index.astype(str)
+        long['changes_T1'] = ch.reindex(t1).to_numpy()
+        long['changes_T2'] = ch.reindex(t2).to_numpy()
+        # order: significance, then size of the shrunken effect
+        key = long['effect_shrunk'].abs() if long['effect_shrunk'].notna().any() else long['effect_z'].abs()
+        long = long.assign(_k=-key).sort_values(['pval_bh', '_k'], kind='stable').drop(columns='_k').reset_index(drop=True)
+        compact = long[[c for c in self.COMPACT_COLUMNS if c in long.columns]].copy()
+        if compact['effect_shrunk'].isna().all():
+            compact['effect_shrunk'] = long['effect_z']
+        # per-trait table
+        sig = long[long['pval_bh'] < 0.05]
+        def _count(df, d):
+            s1 = df[df['direction'] == d]
+            return pd.concat([s1['T1'], s1['T2']]).value_counts()
+        pos, neg = _count(sig, 1), _count(sig, -1)
+        tested = pd.concat([long['T1'], long['T2']]).value_counts()
+        flagged = set(self.get_flagged_traits()['gene']) if not self.get_flagged_traits().empty else set()
+        tt = pd.DataFrame({'trait': traits})
+        tt['n_tips'] = V.sum(0)
+        tt['n_present'] = n1
+        tt['prevalence'] = n1 / np.maximum(V.sum(0), 1)
+        tt['est_gains'] = P['gains'].reindex(traits).to_numpy() if 'gains' in P else np.nan
+        tt['est_losses'] = P['losses'].reindex(traits).to_numpy() if 'losses' in P else np.nan
+        tt['root_state'] = P['root_state'].reindex(traits).to_numpy() if 'root_state' in P else np.nan
+        tt = tt.merge(conf, on='trait', how='left')
+        tt['null_calibrated'] = ~tt['trait'].isin(flagged)
+        tt['n_pairs_tested'] = tested.reindex(traits).fillna(0).astype(int).to_numpy()
+        tt['n_significant_pos'] = pos.reindex(traits).fillna(0).astype(int).to_numpy()
+        tt['n_significant_neg'] = neg.reindex(traits).fillna(0).astype(int).to_numpy()
+        tt = tt.sort_values(['n_significant_pos', 'n_significant_neg'], ascending=False).reset_index(drop=True)
+        return long, compact, tt
+
+    def write_outputs(self, outdir, fmt='csv', prefix='simphyni'):
+        """Write <prefix>_results (compact), <prefix>_results_long and <prefix>_traits."""
+        from pathlib import Path
+        outdir = Path(outdir); outdir.mkdir(parents=True, exist_ok=True)
+        long, compact, traits = self.build_outputs()
+        ext = 'parquet' if fmt == 'parquet' else 'csv'
+        paths = {}
+        for name, df in (('results', compact), ('results_long', long), ('traits', traits)):
+            f = outdir / f'{prefix}_{name}.{ext}'
+            if ext == 'parquet':
+                df.to_parquet(f, index=False)
+            else:
+                df.to_csv(f, index=False)
+            paths[name] = f
+        self._outputs = (long, compact, traits)
+        return paths
 
     def get_results(self):
         return self.get_top_results(top = len(self.result['T1']))
@@ -552,235 +611,6 @@ class TreeSimulator:
         if direction != 0:
             res = res[res['direction'] == direction]
         return res.sort_values(by=(by if (by != 'p-value') else 'pval_naive'), ascending=(by == 'p-value')).head(top)
-    
-
-
-    def plot_results(self, pval_col, prevalence_range=[0,1], figure_size=-1, output_file="fig.png"):
-
-        res = self.result
-
-        # Apply prevalence filter
-        if prevalence_range is not None:
-            lo, hi = prevalence_range
-            res = res[
-                (res["prevalence_T1"].between(lo, hi)) &
-                (res["prevalence_T2"].between(lo, hi))
-            ]
-
-        # Separate positive and negative results
-        res_syn = res[res['direction'] == 1]
-        res_ant = res[res['direction'] == -1]
-
-        # Create pivot tables
-        simpiv_ant = pd.pivot_table(res_ant, values=pval_col,
-                                    index='T2', columns='T1',
-                                    aggfunc='min', sort=False)
-        simpiv_syn = pd.pivot_table(res_syn, values=pval_col,
-                                    index='T1', columns='T2',
-                                    aggfunc='min', sort=False)
-
-        # Ensure same ordering of rows/columns
-        all_indices = sorted(set(simpiv_ant.index)
-                            .union(set(simpiv_syn.index))
-                            .union(set(simpiv_ant.columns))
-                            .union(set(simpiv_syn.columns)))
-        simpiv_ant = simpiv_ant.reindex(index=all_indices, columns=all_indices)
-        simpiv_syn = simpiv_syn.reindex(index=all_indices, columns=all_indices)
-
-        simpiv_ant = simpiv_ant.fillna(.5)
-        simpiv_syn = simpiv_syn.fillna(.5)
-
-        combined_matrix = pd.DataFrame(.5, index=all_indices, columns=all_indices)
-
-        # Fill lower triangle with antagonistic p-values
-        for i in range(len(all_indices)):
-            for j in range(i + 1, len(all_indices)):
-                combined_matrix.iat[j, i] = simpiv_ant.iat[j, i]
-
-        # Fill upper triangle with synergistic p-values
-        for i in range(len(all_indices)):
-            for j in range(i + 1, len(all_indices)):
-                combined_matrix.iat[i, j] = simpiv_syn.iat[i, j]
-
-        # Diagonal = 1
-        np.fill_diagonal(combined_matrix.values, .5)
-
-        # --- Plot ---
-        n = len(all_indices)
-        if figure_size == -1:
-            figure_size = max(10, n * 0.35)
-        # Annotation threshold loosens as n grows to reduce visual noise
-        ann_threshold = 0.001 if n > 80 else (0.01 if n > 50 else 0.05)
-
-        fig, ax = plt.subplots()
-        fig.set_figwidth(figure_size)
-        fig.set_figheight(figure_size)
-
-        mask = np.zeros_like(combined_matrix, dtype=bool)
-        mask[np.triu_indices_from(mask)] = True
-        mask[np.diag_indices_from(mask)] = False
-
-        with sns.axes_style("white"):
-            cmap1 = LinearSegmentedColormap.from_list('light_blues', ['#0a6bf2','#ffffff'])
-            cmap2 = LinearSegmentedColormap.from_list('light_reds', ['#ff711f','#ffffff'])
-            grey_cmap = sns.color_palette(["grey"]).as_hex()
-
-            sns.heatmap(combined_matrix, mask=mask, cmap=cmap1, 
-                        cbar=True, cbar_kws={"shrink": 0.5, 'fraction': .05, 'pad': 0, 'label':'p-value'}, 
-                        ax=ax, square=True, vmin = 0, vmax = 0.5)
-            sns.heatmap(combined_matrix, mask=~mask, cmap=cmap2, 
-                        cbar=True, cbar_kws={"shrink": 0.5, 'ticks': [], 'fraction': .05}, 
-                        ax=ax, square=True, vmin = 0, vmax = 0.5)
-
-            # Grey diagonal
-            diagonal_mask = np.zeros_like(combined_matrix, dtype=bool)
-            np.fill_diagonal(diagonal_mask, True)
-            sns.heatmap(combined_matrix, mask=~diagonal_mask, cmap=grey_cmap, cbar=False, ax=ax, square=True) # type: ignore
-
-            plt.xlabel("")
-            plt.ylabel("")
-
-            # Scale tick labels with number of traits
-            tick_fs = max(4, 10 - n // 15)
-            ax.tick_params(labelsize=tick_fs)
-
-            # Add significance stars (threshold loosens for large n to avoid visual noise)
-            ann_fs = max(5, 10 - n // 15)
-            for i in range(combined_matrix.shape[0]):
-                for j in range(combined_matrix.shape[1]):
-                    val = combined_matrix.iloc[i, j]
-                    annotation = ""
-                    if val < 0.001:
-                        annotation = "***"
-                    elif val < 0.01:
-                        annotation = "**"
-                    elif val < ann_threshold:
-                        annotation = "*"
-                    if annotation:
-                        plt.text(j + 0.5, i + 0.5, annotation,
-                                ha='center', va='center', fontsize=ann_fs, color='black')
-
-        plt.title("Positive (Red) and Negative (Blue) Associations")
-        plt.tight_layout()
-        plt.savefig(output_file, format='png')
-        plt.close(fig)
-    
-    def plot_effect_size(self, pval_col, prevalence_range = [0,1], output_file = 'fig.png'):
-
-        x = self.result
-        if prevalence_range is not None:
-            lo, hi = prevalence_range
-            x = x[
-                (x["prevalence_T1"].between(lo, hi)) &
-                (x["prevalence_T2"].between(lo, hi))
-            ]
-
-        ef = abs(x['effect size']) * x['direction']
-        pv = -np.log(x[pval_col])
-        plt.scatter(x = ef, y = pv)
-        plt.tight_layout()
-        plt.savefig(output_file, format='png')
-
-    def plot_volcano(self, trait, pval_col, prevalence_range=[0, 1], output_file='volcano.png'):
-        """Volcano plot for a single trait: signed effect size vs -log10(p-value)."""
-        res = self.result.copy()
-        if prevalence_range is not None:
-            lo, hi = prevalence_range
-            res = res[
-                (res["prevalence_T1"].between(lo, hi)) &
-                (res["prevalence_T2"].between(lo, hi))
-            ]
-        res = res[(res['T1'] == trait) | (res['T2'] == trait)]
-
-        ef = res['effect size'] * res['direction']
-        pv = -np.log10(res[pval_col].clip(lower=1e-300))
-        colors = res['direction'].map({1: '#ff711f', -1: '#0a6bf2'})
-
-        fig, ax = plt.subplots(figsize=(6, 5))
-        ax.scatter(ef, pv, c=colors, alpha=0.7, edgecolors='none')
-        ax.axhline(-np.log10(0.05), color='grey', linestyle='--', linewidth=0.8, label='p=0.05')
-        ax.set_xlabel('Effect size \u00d7 direction')
-        ax.set_ylabel('-log\u2081\u2080(p-value)')
-        ax.set_title(trait)
-        plt.tight_layout()
-        plt.savefig(output_file, format='png', dpi=150)
-        plt.close(fig)
-
-    def plot_heatmap_subset(self, run_traits, pval_col, prevalence_range=[0, 1], output_file='heatmap_subset.png'):
-        """Rectangular heatmap: run_traits (rows) vs all other traits (columns).
-
-        Cell colour encodes direction and significance via:
-            score = direction * (0.5 - pval)
-        Synergistic + significant -> positive -> red
-        Antagonistic + significant -> negative -> blue
-        Non-significant (pval~0.5) -> ~0 -> white
-        """
-        res = self.result.copy()
-        if prevalence_range is not None:
-            lo, hi = prevalence_range
-            res = res[
-                (res["prevalence_T1"].between(lo, hi)) &
-                (res["prevalence_T2"].between(lo, hi))
-            ]
-
-        run_set = set(run_traits)
-        res = res[(res['T1'].isin(run_set)) | (res['T2'].isin(run_set))]
-
-        def _assign(r):
-            if r['T1'] in run_set:
-                return r['T1'], r['T2']
-            return r['T2'], r['T1']
-
-        res[['row_trait', 'col_trait']] = res.apply(
-            lambda r: pd.Series(_assign(r)), axis=1)
-        res['score'] = res['direction'] * (0.5 - res[pval_col])
-
-        matrix = res.pivot_table(
-            index='row_trait', columns='col_trait',
-            values='score', aggfunc='first'
-        ).reindex(index=run_traits)
-
-        pval_matrix = res.pivot_table(
-            index='row_trait', columns='col_trait',
-            values=pval_col, aggfunc='first'
-        ).reindex(index=run_traits, columns=matrix.columns)
-
-        n_rows, n_cols = matrix.shape
-        fig_w = max(8, n_cols * 0.4)
-        fig_h = max(4, n_rows * 0.4)
-        fig, ax = plt.subplots(figsize=(fig_w, fig_h))
-
-        cmap = LinearSegmentedColormap.from_list('bwr_custom', ['#0a6bf2', '#ffffff', '#ff711f'])
-        sns.heatmap(
-            matrix.fillna(0), cmap=cmap, center=0, vmin=-0.5, vmax=0.5,
-            ax=ax, square=False,
-            cbar_kws={'label': 'direction \u00d7 (0.5 \u2212 p-value)'}
-        )
-
-        row_labels = list(matrix.index)
-        col_labels = list(matrix.columns)
-        ann_fs = max(5, 8 - n_cols // 20)
-        for i, r in enumerate(row_labels):
-            for j, c in enumerate(col_labels):
-                try:
-                    p = pval_matrix.at[r, c]
-                    ann = '***' if p < 0.001 else ('**' if p < 0.01 else ('*' if p < 0.05 else ''))
-                    if ann:
-                        ax.text(j + 0.5, i + 0.5, ann,
-                                ha='center', va='center', fontsize=ann_fs, color='black')
-                except (KeyError, TypeError):
-                    pass
-
-        tick_fs = max(5, 8 - max(n_rows, n_cols) // 20)
-        ax.tick_params(labelsize=tick_fs)
-        ax.set_xlabel('')
-        ax.set_ylabel('')
-        plt.title(f'Associations: run traits vs. others ({pval_col})')
-        plt.tight_layout()
-        plt.savefig(output_file, format='png', dpi=150)
-        plt.close(fig)
-
-
     
 
 
