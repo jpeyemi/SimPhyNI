@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use SimPhyNI, please cite the article below."
+title: "SimPhyNI: Simulation-based Phylogenetic iNteraction Inference"
+type: software
+version: 3.0.0
+license: MIT
+repository-code: "https://github.com/jpeyemi/SimPhyNI"
+authors:
+  - family-names: Balogun
+    given-names: Ishaq O.
+    orcid: "https://orcid.org/0009-0008-6600-9741"
+preferred-citation:
+  type: article
+  title: "High-precision binary trait association on phylogenetic trees"
+  authors:
+    - family-names: Balogun
+      given-names: Ishaq O.
+      orcid: "https://orcid.org/0009-0008-6600-9741"
+    - family-names: Mancuso
+      given-names: Christopher P.
+      orcid: "https://orcid.org/0000-0002-3974-3480"
+    - family-names: Lieberman
+      given-names: Tami D.
+      orcid: "https://orcid.org/0000-0001-5430-3937"
+  journal: "Microbial Genomics"
+  volume: 12
+  issue: 7
+  year: 2026
+  doi: "10.1099/mgen.0.001791"

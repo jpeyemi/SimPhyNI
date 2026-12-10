@@ -252,7 +252,9 @@ For questions, please open an issue or contact Ishaq Balogun at https://github.c
 
 If you use SimPhyNI in your research, please cite:
 
+> **High-precision binary trait association on phylogenetic trees**
+> Ishaq O. Balogun, Christopher P. Mancuso, Tami D. Lieberman
+> *Microbial Genomics* 12(7), 2026. doi: https://doi.org/10.1099/mgen.0.001791
 
-> **High Precision Binary Trait Association on Phylogenetic Trees**
-> Ishaq O Balogun, Christopher P Mancuso, Tami D Lieberman
-> bioRxiv 2025.12.24.696407; doi: https://doi.org/10.64898/2025.12.24.696407
+The preprint is at bioRxiv: https://doi.org/10.64898/2025.12.24.696407. Citation metadata is in
+[CITATION.cff](CITATION.cff); GitHub's "Cite this repository" button reads it.
