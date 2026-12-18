@@ -41,12 +41,14 @@ class TreeSimulator:
         if isinstance(self.pastmlfile, pd.DataFrame):
             self.pastml = self.pastmlfile.copy()
         else:
-            self.pastml = pd.read_csv(self.pastmlfile, index_col=0)
+            self.pastml = pd.read_csv(self.pastmlfile, index_col=0, dtype={'gene': str})
 
         # Validate pastml columns before anything else
         self._check_pastml_data()
         # Index pastml on 'gene' immediately
         self.pastml = self.pastml.set_index('gene')
+        # trait names are matched as text (all-numeric names would otherwise become integers)
+        self.pastml.index = self.pastml.index.astype(str)
 
         # Handle observed data
         if isinstance(self.obsdatafile, pd.DataFrame):
@@ -69,6 +71,7 @@ class TreeSimulator:
         self.obsdf = (df > 0.5).astype(float)
         self.obsdf[na_mask] = np.nan
         self.obsdf.index = self.obsdf.index.astype(str)
+        self.obsdf.columns = self.obsdf.columns.astype(str)
 
     def _load_obs_filtered_to_leaves(self, leaf_names: set) -> pd.DataFrame:
         """
@@ -352,8 +355,8 @@ class TreeSimulator:
             self.pairs    = self.pairs[valid_mask]
             traits_to_simulate = np.unique(self.pairs.flatten())
 
-        if len(traits_to_simulate) == 0:
-            self.simulation_result = pd.DataFrame()
+        if len(self.pairs) == 0:
+            self._no_pairs("no trait pair has both traits in the ancestral reconstruction")
             return
 
         traits_to_simulate_pastml = self.pastml.loc[traits_to_simulate]
@@ -384,6 +387,9 @@ class TreeSimulator:
                     ~np.isin(self.pairs[:, 1], list(flagged_genes))
                 )
                 self.pairs         = self.pairs[keep_pairs]
+                if len(self.pairs) == 0:
+                    self._no_pairs("every pair involves a flagged trait and --no-include-flagged is set")
+                    return
                 traits_to_simulate = np.unique(self.pairs.flatten())
                 traits_to_simulate_pastml = self.pastml.loc[traits_to_simulate]
             else:
@@ -427,6 +433,16 @@ class TreeSimulator:
 
         self._multiple_test_correction(alpha)
     
+    def _no_pairs(self, why):
+        """No pair can be tested: keep an empty result so the output tables are still written."""
+        print(f"[SimPhyNI] Warning: no trait pairs to test ({why}). Writing empty result tables. "
+              f"Check the prevalence filters (--min-prev/--max-prev), --run-traits and that at "
+              f"least two traits vary across the tree.")
+        self.simulation_result = pd.DataFrame()
+        self.result = pd.DataFrame(columns=['T1', 'T2', 'direction', 'effect size', 'prevalence_T1',
+                                            'prevalence_T2', 'pval_naive', 'pval_bh', 'pval_by',
+                                            'pval_bonf', 'null_calibrated'])
+
     def _multiple_test_correction(self,alpha = 0.05):
         # get uncorrected results
         res = self.simulation_result
@@ -475,6 +491,14 @@ class TreeSimulator:
     # ------------------------------------------------------------------
     COMPACT_COLUMNS = ['T1', 'T2', 'direction', 'effect_shrunk', 'lfsr', 'pval_bh', 'pval_by',
                        'prevalence_T1', 'prevalence_T2', 'n_both', 'co_confined', 'null_calibrated']
+    LONG_COLUMNS = ['T1', 'T2', 'direction', 'n_tips', 'n_both', 'n_T1_only', 'n_T2_only',
+                    'n_neither', 'prevalence_T1', 'prevalence_T2', 'weighted_lor', 'null_mean',
+                    'null_sd', 'effect_lor', 'effect_z', 'effect_shrunk', 'lfsr', 'pval_naive',
+                    'pval_bh', 'pval_by', 'pval_bonf', 'refined', 'n_null', 'null_calibrated',
+                    'confined_T1', 'confined_T2', 'co_confined', 'changes_T1', 'changes_T2']
+    TRAIT_COLUMNS = ['trait', 'n_tips', 'n_present', 'prevalence', 'est_gains', 'est_losses',
+                     'root_state', 'confined', 'cover_frac', 'cover_clades', 'null_calibrated',
+                     'n_pairs_tested', 'n_significant_pos', 'n_significant_neg']
 
     def build_outputs(self, confinement_max_frac=0.35):
         """Return (long, compact, traits) DataFrames.
@@ -484,6 +508,10 @@ class TreeSimulator:
         traits  : one row per tested trait
         """
         from .confinement import trait_confinement, pair_co_confined
+        if getattr(self, 'result', None) is None or len(self.result) == 0:
+            return (pd.DataFrame(columns=self.LONG_COLUMNS),
+                    pd.DataFrame(columns=self.COMPACT_COLUMNS),
+                    pd.DataFrame(columns=self.TRAIT_COLUMNS))
         res = self.result.copy()
         t1 = res['T1'].astype(str).to_numpy(); t2 = res['T2'].astype(str).to_numpy()
         obs = self.obsdf_modified.copy()

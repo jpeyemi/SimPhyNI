@@ -184,14 +184,27 @@ def main():
 
     # ---- Load tree once; compute shared upper bound ----
     master_tree = Tree(args.tree_file, format=1)
-    label_internal_nodes(master_tree)
     leaves_in_tree = set(master_tree.get_leaf_names())
-    upper_bound = compute_branch_upper_bound(master_tree)
 
     # ---- Resolve trait list and taxa without loading the full matrix ----
     index_col, all_traits = get_trait_metadata(inputs_file)
     obs_index_df = load_trait_columns(inputs_file, [], index_col)
     valid_index: set[str] = set(obs_index_df.index) & leaves_in_tree
+    if len(valid_index) < 2:
+        print(f"ERROR: only {len(valid_index)} tree tip(s) match the trait table's row names.",
+              file=sys.stderr, flush=True)
+        sys.exit(1)
+
+    # Tree tips without trait data are pruned, exactly as the simulation does
+    # (TreeSimulator._collapse_tree_tips), so the rates are estimated on the same tree that is
+    # simulated. Keeping them as unknown tips biased the gain/loss rates downwards.
+    if len(valid_index) < len(leaves_in_tree):
+        print(f"Pruning {len(leaves_in_tree) - len(valid_index)} tree tip(s) that are not in the "
+              f"trait table ({len(valid_index)} tips kept).", flush=True)
+        master_tree.prune([n for n in master_tree.get_leaf_names() if n in valid_index],
+                          preserve_branch_length=True)
+    label_internal_nodes(master_tree)
+    upper_bound = compute_branch_upper_bound(master_tree)
 
     # ---- Optional pre-filter (chunked Fisher test; never loads the full matrix) ----
     if args.prefilter:

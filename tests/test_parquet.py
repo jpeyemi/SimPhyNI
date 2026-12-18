@@ -228,6 +228,7 @@ class TestReformatParquet:
             "all_ones":  [1, 1, 1, 1],   # prev=1.0 → filtered
             "all_zeros": [0, 0, 0, 0],   # prev=0.0 → filtered
             "half":      [1, 1, 0, 0],   # prev=0.5 → kept
+            "half2":     [0, 1, 1, 0],   # prev=0.5 → kept (a pair needs two traits)
         }, index=taxa)
         data.index.name = "taxon"
         d = tmp_path_factory.mktemp("prev")
@@ -246,6 +247,7 @@ class TestReformatParquet:
             "rare":    [1, 0, 0, 0],   # prev=0.25 → filtered at min=0.3
             "common":  [1, 1, 1, 0],   # prev=0.75 → kept
             "extreme": [1, 1, 1, 1],   # prev=1.0  → filtered
+            "common2": [0, 1, 1, 1],   # prev=0.75 → kept (a pair needs two traits)
         }, index=taxa)
         data.index.name = "taxon"
         d = tmp_path_factory.mktemp("prev2")

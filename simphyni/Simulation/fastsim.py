@@ -102,6 +102,11 @@ def _sim_kernel(preorder, parent, bl, leaf_idx, gain_rate, loss_rate, root, n_ch
 
 
 TIMINGS: dict = {}       # stage -> seconds for the last run_anchored call
+# Null values within TIE_RTOL * max(1, |stat|) of the observed statistic count as ties (as
+# extreme). The observed statistic and the null are summed in float32 along different paths, so a
+# replicate identical to the observed pattern can differ from it by ~1e-7 relatively; an absolute
+# 1e-9 tolerance missed those ties and made p too small. Counting near-ties only raises p.
+TIE_RTOL = 1e-5
 GPD_FRAC = 0.1           # share of the null used as GPD exceedances (first stage)
 
 
@@ -186,14 +191,14 @@ def _tail_kernel(co, so_a, sr_b, stat, W, eps):
     le = np.zeros(E, np.int64); ge = np.zeros(E, np.int64)
     mu = np.zeros(E); var = np.zeros(E)
     for e in prange(E):
-        s1 = so_a[e]; st = stat[e]
+        s1 = so_a[e]; st = stat[e]; tol = TIE_RTOL * max(1.0, abs(st))
         l = 0; g = 0; sm = 0.0; sq = 0.0
         for k in range(N):
             a = co[e, k]; s2 = sr_b[e, k]
             v = math.log(((a + eps) * (W - s1 - s2 + a + eps)) / ((s1 - a + eps) * (s2 - a + eps)))
-            if v <= st + 1e-9:
+            if v <= st + tol:
                 l += 1
-            if v >= st - 1e-9:
+            if v >= st - tol:
                 g += 1
             sm += v; sq += v * v
         le[e] = l; ge[e] = g
@@ -209,14 +214,14 @@ def _tail_kernel_idx(C, ai, pj, so_a, srblk, stat, W, eps):
     le = np.zeros(E, np.int64); ge = np.zeros(E, np.int64)
     mu = np.zeros(E); var = np.zeros(E)
     for e in prange(E):
-        s1 = so_a[e]; st = stat[e]; x = ai[e]; y = pj[e]
+        s1 = so_a[e]; st = stat[e]; x = ai[e]; y = pj[e]; tol = TIE_RTOL * max(1.0, abs(st))
         l = 0; g = 0; sm = 0.0; sq = 0.0
         for k in range(N):
             a = C[x, y, k]; s2 = srblk[y, k]
             v = math.log(((a + eps) * (W - s1 - s2 + a + eps)) / ((s1 - a + eps) * (s2 - a + eps)))
-            if v <= st + 1e-9:
+            if v <= st + tol:
                 l += 1
-            if v >= st - 1e-9:
+            if v >= st - tol:
                 g += 1
             sm += v; sq += v * v
         le[e] = l; ge[e] = g
@@ -249,7 +254,13 @@ def gpd_tail(null, stat, frac=GPD_FRAC):
     Returns two-sided p = min(1, 2 min(left, right)).
     """
     E, N = null.shape
-    M = max(int(round(frac * N)), 10)
+    stat = np.asarray(stat, dtype=np.float64)
+    tol = TIE_RTOL * np.maximum(1.0, np.abs(stat))
+    if N < 3:                                   # too few replicates to fit a tail
+        lo = ((null <= (stat + tol)[:, None]).sum(1) + 1.0) / (N + 1.0)
+        hi = ((null >= (stat - tol)[:, None]).sum(1) + 1.0) / (N + 1.0)
+        return np.minimum(1.0, 2.0 * np.minimum(lo, hi))
+    M = min(max(int(round(frac * N)), 10), N - 1)
     srt = np.sort(null, axis=1)
     for side in (1, -1):
         z = srt[:, ::-1] * 1.0 if side == 1 else -srt                   # descending in the tail
@@ -271,11 +282,14 @@ def gpd_tail(null, stat, frac=GPD_FRAC):
                             np.exp(-ex / sig))
             surv = np.nan_to_num(surv, nan=0.0, posinf=1.0)
         pt = (M / N) * surv
-        emp = ((z >= x[:, None] - 1e-9).sum(1) + 1.0) / (N + 1.0)
+        n_ext = (z >= (x - tol)[:, None]).sum(1)
+        emp = (n_ext + 1.0) / (N + 1.0)
         # exact Monte-Carlo count wherever any null value is as extreme; the GPD only
-        # extrapolates beyond the most extreme simulated value (capped at that floor)
-        n_ext = (z >= x[:, None] - 1e-9).sum(1)
-        tail = np.where(n_ext == 0, np.minimum(pt, emp), emp)
+        # extrapolates beyond the most extreme simulated value (capped at that floor).
+        # Tied exceedances (a discrete or constant tail) carry no tail shape: the fit would
+        # extrapolate from zero spread to p ~ 1e-10, so those rows keep the floor 1/(N+1).
+        flat = (y[:, -1] - y[:, 0]) <= TIE_RTOL * np.maximum(1.0, np.abs(u))
+        tail = np.where((n_ext == 0) & ~flat, np.minimum(pt, emp), emp)
         if side == 1:
             right = tail
         else:
@@ -326,7 +340,8 @@ def _score_masked(U, obs0, valid, w, a, b, frac=GPD_FRAC):
     s2 = np.einsum("te,tek->ek", wm, Ub).astype(np.float64)
     null = _lor(co, s1[:, None], s2, We[:, None])
     N = null.shape[1]
-    le = (null <= stat[:, None] + 1e-9).sum(1); ge = (null >= stat[:, None] - 1e-9).sum(1)
+    tol = (TIE_RTOL * np.maximum(1.0, np.abs(stat)))[:, None]
+    le = (null <= stat[:, None] + tol).sum(1); ge = (null >= stat[:, None] - tol).sum(1)
     pe = np.minimum(1.0, 2.0 * (np.minimum(le, ge) + 1.0) / (N + 1.0))
     small = np.minimum(le, ge) < 1
     if small.any():

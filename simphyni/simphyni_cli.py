@@ -70,11 +70,37 @@ def download_all_cluster_files():
 
 def run_simphyni(args):
     # Determine samples
+    from .input_checks import InputError, check_options, check_samples
+
     if args.samples:
         samples_file = os.path.abspath(args.samples)
         if not os.path.exists(samples_file):
             sys.exit(f"Samples file not found: {samples_file}")
         samples = pd.read_csv(samples_file)
+        missing = {"Sample", "Traits", "Tree"} - set(samples.columns)
+        if missing:
+            sys.exit(f"Error: samples file {samples_file} is missing column(s): {', '.join(sorted(missing))}")
+        samples["Sample"] = samples["Sample"].astype(str)
+        repeated = samples["Sample"][samples["Sample"].duplicated()].unique()
+        if len(repeated):
+            sys.exit(f"Error: Sample names in {samples_file} must be unique; repeated: {', '.join(repeated)}")
+        # relative Tree/Traits paths: next to the samples file if the file is there, otherwise
+        # relative to the working directory (how 3.0.0 and earlier resolved them)
+        base = os.path.dirname(samples_file)
+        def _resolve(p):
+            p = os.path.expanduser(str(p))
+            if os.path.isabs(p):
+                return p
+            beside = os.path.normpath(os.path.join(base, p))
+            return beside if os.path.exists(beside) else os.path.abspath(p)
+        for col in ("Traits", "Tree"):
+            samples[col] = [_resolve(p) for p in samples[col]]
+        # columns (or cells) missing from the batch file take the command-line values
+        for col, val in (("run_traits", args.run_traits), ("MinPrev", args.min_prev), ("MaxPrev", args.max_prev)):
+            if col not in samples.columns:
+                samples[col] = val
+            else:
+                samples[col] = samples[col].astype(object).where(samples[col].notna(), val)
     elif args.traits and args.tree:    
         sample_name = args.sample_name or os.path.splitext(os.path.basename(args.traits))[0]
         samples = pd.DataFrame([{
@@ -87,6 +113,12 @@ def run_simphyni(args):
         }])
     else:
         sys.exit("Provide either --samples (batch) or --traits and --tree (single run). See: simphyni run --help")
+
+    try:
+        check_options(args)
+        check_samples(samples)
+    except InputError as e:
+        sys.exit(f"Error: {e}")
 
     outdir = args.outdir
     os.makedirs(outdir, exist_ok=True)
@@ -178,9 +210,10 @@ def run_simphyni(args):
 
     try:
         subprocess.run(snakemake_cmd, check=True)
-        print("\nSimPhyNI completed successfully.")
+        print("\nDry run finished; nothing was computed." if args.dry_run else "\nSimPhyNI completed successfully.")
     except subprocess.CalledProcessError as e:
-        sys.exit(f"\n SimPhyNI failed with error: {e}")
+        sys.exit(f"\nSimPhyNI failed (exit status {e.returncode}). The cause is usually the first "
+                 f"'Error' line in the output above.")
 
 class _Fmt(argparse.ArgumentDefaultsHelpFormatter):
     """Show defaults, but not for options without a meaningful one."""

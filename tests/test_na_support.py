@@ -76,7 +76,7 @@ class TestBinarizePreservesNaN:
             'B': [np.nan, 0.0, 1.0, 0.5],
         })
         result = _binarize(df)
-        # Positive → 1, non-positive → 0, NaN → NaN
+        # > 0.5 → 1 (as documented), otherwise 0, NaN → NaN
         assert result.loc[0, 'A'] == 0.0
         assert result.loc[1, 'A'] == 1.0
         assert np.isnan(result.loc[2, 'A'])
@@ -84,7 +84,7 @@ class TestBinarizePreservesNaN:
         assert np.isnan(result.loc[0, 'B'])
         assert result.loc[1, 'B'] == 0.0
         assert result.loc[2, 'B'] == 1.0
-        assert result.loc[3, 'B'] == 1.0
+        assert result.loc[3, 'B'] == 0.0   # exactly 0.5 is not above 0.5
 
     def test_reformat_binarize_no_na_unchanged(self):
         """_binarize() with no NaN values produces same result as before."""
