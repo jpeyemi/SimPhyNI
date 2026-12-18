@@ -61,7 +61,7 @@ simphyni version
 
 * **Rows:** Genomes/Samples (matching tree tips).
 * **Columns:** Binary traits (0 = Absent, 1 = Present; values above 0.5 count as present). Blank / `NA` cells are treated as **missing**: the ancestral reconstruction treats them as unknown, and each pair is tested on the tips where both traits are known.
-* **Header:** Required (Trait names).
+* **Header:** Required (Trait names, unique; kept exactly as written).
 * **Index:** The first column must contain sample names matching tree tip labels.
 
 For large datasets (>10,000 traits), Parquet format is strongly recommended. Parquet enables column-projection and row-predicate pushdown, so only the data actually needed is loaded from disk, dramatically reducing peak memory use.
@@ -159,8 +159,9 @@ run1,tree1.nwk,traits1.csv,ALL,0.05,0.95
 run2,tree2.nwk,traits2.csv,"0,1,2",0.05,0.90
 ```
 
-* `run_traits`, `MinPrev`, and `MaxPrev` are optional columns that will use default values if not provided.
-* `run_traits` must be `ALL` (case-sensitive) or a comma-separated list of N values (e.g. `0,1,2` to query the first 3 traits against all others).
+* `run_traits`, `MinPrev`, and `MaxPrev` are optional. Missing columns or blank cells take the values of `--run-traits`, `--min-prev` and `--max-prev`.
+* `run_traits` must be `ALL` or a comma-separated list of column indices (e.g. `0,1,2` to query the first 3 traits against all others).
+* `Sample` names must be unique. Relative `Tree`/`Traits` paths are looked up next to the batch file first, then in the current folder.
 
 Then execute:
 
