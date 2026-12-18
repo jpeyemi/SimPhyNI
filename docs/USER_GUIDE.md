@@ -78,14 +78,17 @@ SimPhyNI's results are only as good as its two inputs: the tree and the trait ta
 - **Branch lengths are required.** They determine where on the tree changes are likely, so use a
   tree with meaningful lengths (e.g. substitutions per site from a core-genome alignment).
 - **Tip names.** They must match the row names of the trait table exactly. Tips missing from the
-  table and rows missing from the tree are dropped.
+  table and rows missing from the tree are dropped (`simphyni run` reports how many matched), and
+  the analysis, including the ancestral reconstruction, uses the tree pruned to the shared tips.
 - **Clonal clusters.** Very short and zero-length branches are supported.
 
 ### Trait table (`.csv` or `.parquet`)
 
 - **Rows:** genomes. The first column holds names matching the tree tips.
-- **Columns:** binary traits. The header row holds trait names.
-- **Values:** 1 = present, 0 = absent; values above 0.5 count as present.
+- **Columns:** binary traits. The header row holds trait names, which must be unique; they are kept
+  exactly as written (spaces, punctuation and non-Latin characters are fine).
+- **Values:** 1 = present, 0 = absent; values above 0.5 count as present. Text that is not a number
+  is treated as missing, with a warning.
 - **Missing values:** blank or `NA` cells mean *unknown*. The ancestral reconstruction treats them as
   unknown tips, and each pair is tested only on the tips where both traits are known.
 
@@ -114,7 +117,17 @@ run1,tree1.nwk,traits1.csv,ALL,0.05,0.95
 run2,tree2.nwk,traits2.csv,"0,1,2",0.05,0.90
 ```
 
-`run_traits`, `MinPrev` and `MaxPrev` are optional.
+`run_traits`, `MinPrev` and `MaxPrev` are optional; missing columns or blank cells take the values
+of `--run-traits`, `--min-prev` and `--max-prev`. Relative `Tree` and `Traits` paths are looked up next to
+the batch file first, then in the current folder. Sample names must be unique.
+
+**Rerunning into the same output directory** reuses finished steps only when the inputs and options
+are unchanged: a new or edited trait table or tree, or any changed option, reruns that sample.
+
+**Input checks.** Before starting, `simphyni run` checks that the files exist, that the trait table is
+`.csv` or `.parquet` with unique row and column names, that the prevalence bounds and `--run-traits`
+are valid, and that enough tree tips match the table. It warns about unmatched tips, an unrooted tree
+and missing branch lengths.
 
 **Starting from genome assemblies?** [SimPhyNI-Prelude](https://github.com/jpeyemi/SimPhyNI-Prelude)
 builds the pangenome presence/absence table and the tree (Prokka, Panaroo, PopPUNK/RAxML).

@@ -66,7 +66,8 @@ def main():
     # Load & normalise ACR parameters
     # ----------------------
     # Read without index_col so 'gene' is always a plain column.
-    pastml_df = pd.read_csv(args.pastml)
+    # gene names are text even when every trait name looks like a number (e.g. 1000, 1001)
+    pastml_df = pd.read_csv(args.pastml, dtype={'gene': str})
 
     # If 'gene' ended up as the index name rather than a column (e.g. read with
     # index_col=0 elsewhere), promote it back to a column.
@@ -124,7 +125,9 @@ def main():
     paths = Sim.write_outputs(output_dir, fmt=args.output_format)
     print("Simulation completed. Wrote " + ", ".join(str(p) for p in paths.values()))
 
-    if args.plot:
+    if args.plot and len(Sim._outputs[0]) == 0:
+        print("No pairs were tested; skipping plots.")
+    elif args.plot:
         from simphyni.plotting import summary_plots
         long, _, traits = Sim._outputs
         query = list(Sim.run_trait_names) if args.run_traits > 0 and getattr(Sim, 'run_trait_names', None) else None

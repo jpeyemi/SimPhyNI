@@ -40,6 +40,17 @@ def test_help_command(capsys):
 # TEST: Run Command (Logic & Args)
 # ==========================================
 
+@pytest.fixture(autouse=True)
+def _skip_file_checks(request):
+    """The run_simphyni tests below use fake paths; the pre-run file checks are tested in
+    tests/test_input_checks.py on real files."""
+    if "real_checks" in request.keywords:
+        yield
+        return
+    with patch("simphyni.input_checks.check_samples"):
+        yield
+
+
 # Helper to create a dummy args object so we can test run_simphyni directly
 def mock_args_obj(**kwargs):
     args = argparse.Namespace()

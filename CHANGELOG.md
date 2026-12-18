@@ -1,5 +1,61 @@
 # Changelog
 
+## 3.0.1
+
+Bug-fix release. On the example data the results are identical to 3.0.0; the fixes below change
+results only in the situations they describe.
+
+### Fixed: wrong or stale results
+
+- **Reruns into an existing output directory** used the old trait table or tree when a new or edited
+  file was given under the same sample name (the copy in `<outdir>/inputs/` was never refreshed), and
+  ignored changes to `--plot`, `--include-flagged`, `--save-object` and the prefilter. Inputs are now
+  refreshed whenever their content differs, and every result-changing option is tracked, so the
+  sample reruns.
+- **`--refine-p 0`, `--seed 0` and `--trials 0`** were treated as unset (`--refine-p 0` ran as 0.01;
+  `--seed 0` ran unseeded).
+- **Batch mode** ignored `--min-prev`, `--max-prev` and `--run-traits`; batch files without those
+  columns (or with blank cells) now take the command-line values. Relative `Tree`/`Traits` paths are
+  looked up next to the batch file first (then in the current folder, as before), and repeated
+  `Sample` names are rejected.
+- **Tree tips missing from the trait table** were kept as unknown tips in the ancestral
+  reconstruction but pruned in the simulation, so rates were estimated on a different tree from the
+  one simulated (gain and loss rates biased low). The reconstruction now uses the pruned tree.
+- **Ties with the observed statistic.** Null replicates identical to the observed pattern differed
+  from it by float32 rounding (~1e-7) and were not counted as ties, which made p too small, mostly
+  for rare traits on small trees. Ties now use a relative tolerance (counting a near-tie only raises
+  p). When the most extreme null values are all tied, the tail fit no longer extrapolates to
+  p ~ 1e-10; it keeps the Monte-Carlo floor 1/(N+1).
+- **Binarization** counted every value above 0 as present; it now uses the documented rule
+  (above 0.5). Non-numeric values are treated as missing, with a warning.
+- **Trait names** were rewritten (`gene,with,comma` became `genewithcomma`, `génè` became `gn`, and
+  non-Latin names became empty and were dropped). Names are now kept exactly as given.
+
+### Fixed: crashes
+
+- All-numeric trait names (e.g. `1000`, `1001`) dropped every trait and crashed.
+- Runs with no testable pairs (e.g. every pair flagged under `--no-include-flagged`) crashed instead
+  of writing empty tables.
+- `--trials` or `--refine-n` of 10 or fewer crashed the tail fit.
+
+### Added: input checks
+
+`simphyni run` checks the inputs before starting Snakemake and reports problems in one line: missing
+files, a trait table that is not `.csv`/`.parquet`, repeated tip or trait names, fewer than two
+traits, invalid `--min-prev`/`--max-prev` or `--run-traits`, too few tree tips matching the table,
+and out-of-range `--trials`, `--refine-n`, `--refine-p` and `--cores`. It warns about unmatched tips,
+an unrooted tree and missing branch lengths. When fewer than two traits pass the prevalence filter
+the run stops with that message instead of "No traits were successfully reconstructed".
+
+### Changed
+
+- `--config use_pastml=...` and `--config reconstruction=...` (removed in 3.0) are now rejected, as
+  the user guide states, instead of being silently ignored.
+- `--dry-run` reports "Dry run finished" instead of "completed successfully".
+- Tree files with any extension (`.tre`, `.tree`) are accepted.
+- The bioconda recipe (`conda-recipe/bioconda/meta.yaml`) lists only the dependencies 3.0 uses; the
+  3.0.0 bioconda build still carried the 2.x list, including an exact `scipy 1.14.0` pin.
+
 ## 3.0.0
 
 The code is trimmed to the 3.0 default pipeline. Results are unchanged: the regression test
